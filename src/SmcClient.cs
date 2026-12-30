@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-namespace MacBattTray
+namespace MacBootCampBattery
 {
     public sealed class SmcKeyInfo
     {
@@ -113,7 +113,7 @@ namespace MacBattTray
         public static SmcClient Open()
         {
             if (!DllExists())
-                throw new FileNotFoundException("找不到 " + DllName + "，請確認與 MacBattTray.exe 在同一資料夾。");
+                throw new FileNotFoundException("找不到 " + DllName + "，請確認與 MacBootCampBattery.exe 在同一資料夾。");
             if (!IsDriverReady())
                 throw new InvalidOperationException("InpOut 驅動尚未開啟，請以系統管理員身分執行一次以完成載入。");
 
