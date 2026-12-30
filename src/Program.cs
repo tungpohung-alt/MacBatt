@@ -1,0 +1,381 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows;
+using System.Windows.Forms;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Application = System.Windows.Application;
+
+namespace MacBattTray
+{
+    public static class Program
+    {
+        private static Mutex _mutex;
+        private static NotifyIcon _notifyIcon;
+        private static MainWindow _window;
+        private static BatteryService _battery;
+        private static DispatcherTimer _pollTimer;
+        private static Icon _currentIcon;
+        private static BatterySnapshot _latestSnap;
+        private static ToolStripMenuItem _menuPause;
+        private static ToolStripMenuItem _menuDischarge;
+        private static ToolStripMenuItem _menuAutoStart;
+        private static bool _isBusy = false;
+
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            bool showOnStart = false;
+            int initialTab = 0;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i];
+                    if (string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase)) showOnStart = true;
+                    else if (string.Equals(a, "--tab=care", StringComparison.OrdinalIgnoreCase)) initialTab = 1;
+                    else if (a.StartsWith("--export-icons=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string outPath = a.Substring("--export-icons=".Length).Trim('"');
+                        string parent = Path.GetDirectoryName(outPath);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        TrayIconRenderer.RenderPreviewStrip(outPath);
+                        return;
+                    }
+                }
+            }
+
+            bool createdNew;
+            _mutex = new Mutex(true, "Local\\MacBattTray_SingleInstance_v2", out createdNew);
+            if (!createdNew) return;
+
+            if (!SmcClient.DllExists())
+            {
+                System.Windows.MessageBox.Show(
+                    "找不到 inpoutx64.dll，請確認它與 MacBattTray.exe 放在同一個資料夾內。",
+                    "MacBatt 啟動失敗",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+                return;
+            }
+
+            if (!SmcClient.IsDriverReady())
+            {
+                if (!IsRunningElevated())
+                {
+                    DialogResult dr = System.Windows.Forms.MessageBox.Show(
+                        "首次執行需要「系統管理員權限」來載入 Apple SMC 通訊驅動 (InpOut)。\n\n按「確定」後於 UAC 視窗選「是」，完成一次後以後即可直接開啟。",
+                        "MacBatt — 需要初始化驅動",
+                        MessageBoxButtons.OKCancel,
+                        MessageBoxIcon.Information);
+                    if (dr == DialogResult.OK)
+                    {
+                        try
+                        {
+                            ProcessStartInfo psi = new ProcessStartInfo();
+                            psi.FileName = Assembly.GetExecutingAssembly().Location;
+                            psi.Arguments = "--show";
+                            psi.UseShellExecute = true;
+                            psi.Verb = "runas";
+                            Process.Start(psi);
+                        }
+                        catch { }
+                    }
+                    return;
+                }
+            }
+
+            SmcClient smc;
+            try
+            {
+                smc = SmcClient.Open();
+            }
+            catch (Exception ex)
+            {
+                System.Windows.MessageBox.Show(
+                    "無法開啟 Apple SMC 介面：\n" + ex.Message,
+                    "MacBatt 錯誤",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+                return;
+            }
+
+            _battery = new BatteryService(smc);
+
+            // 安全性防呆：進入睡眠或程序結束時，若正在強制放電，無條件恢復 AC 供電
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            AppDomain.CurrentDomain.ProcessExit += delegate { SafeRestoreAc(); };
+
+            System.Windows.Forms.Application.EnableVisualStyles();
+            Application app = new Application();
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+            _window = new MainWindow();
+            _window.SetAutoStartChecked(BatteryService.IsAutoStartEnabled());
+            _window.LimitSelected += OnLimitSelected;
+            _window.PauseToggleRequested += OnPauseToggle;
+            _window.DischargeToggleRequested += OnDischargeToggle;
+            _window.MaintenanceToggleRequested += OnMaintenanceToggle;
+            _window.RefreshRequested += delegate { RefreshNow(); };
+            _window.AutoStartToggled += OnAutoStartToggled;
+            _window.SailingChanged += OnSailingChanged;
+            _window.HeatProtectionChanged += OnHeatChanged;
+            _window.MaintenanceDaysChanged += OnMaintDaysChanged;
+            _window.TrayStyleChanged += OnTrayStyleChanged;
+
+            SetupNotifyIcon();
+            RefreshNow();
+
+            _pollTimer = new DispatcherTimer();
+            _pollTimer.Interval = TimeSpan.FromSeconds(Theme.PollIntervalSeconds);
+            _pollTimer.Tick += delegate { if (!_isBusy) RefreshNow(); };
+            _pollTimer.Start();
+
+            if (showOnStart)
+            {
+                _window.SwitchTab(initialTab);
+                ShowPanel();
+            }
+
+            app.Exit += delegate { Cleanup(); };
+            app.Run();
+        }
+
+        private static bool IsRunningElevated()
+        {
+            try
+            {
+                System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                System.Security.Principal.WindowsPrincipal pr = new System.Security.Principal.WindowsPrincipal(id);
+                return pr.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
+            catch { return false; }
+        }
+
+        private static void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Suspend)
+            {
+                SafeRestoreAc();
+            }
+        }
+
+        private static void SafeRestoreAc()
+        {
+            try
+            {
+                if (_battery != null && _battery.IsForceDischarging)
+                {
+                    _battery.RestoreAcPower();
+                }
+            }
+            catch { }
+        }
+
+        private static void SetupNotifyIcon()
+        {
+            _notifyIcon = new NotifyIcon();
+            _notifyIcon.Visible = true;
+            _notifyIcon.Text = "MacBatt 讀取中...";
+            _currentIcon = TrayIconRenderer.CreateIcon(null, (TrayIconStyle)_battery.Settings.TrayStyle);
+            _notifyIcon.Icon = _currentIcon;
+
+            _notifyIcon.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) TogglePanel();
+            };
+
+            ContextMenuStrip menu = new ContextMenuStrip();
+            ToolStripMenuItem mOpen = new ToolStripMenuItem("開啟控制面板");
+            mOpen.Font = new Font(mOpen.Font, System.Drawing.FontStyle.Bold);
+            mOpen.Click += delegate { _window.SwitchTab(0); ShowPanel(); };
+            menu.Items.Add(mOpen);
+
+            ToolStripMenuItem mCare = new ToolStripMenuItem("保養與圖示設定");
+            mCare.Click += delegate { _window.SwitchTab(1); ShowPanel(); };
+            menu.Items.Add(mCare);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            for (int i = 0; i < Theme.PresetLimits.Length; i++)
+            {
+                int val = Theme.PresetLimits[i];
+                string text = val >= 100 ? "充滿至 100%（無限制）" : string.Format("充電上限 {0}%", val);
+                ToolStripMenuItem mi = new ToolStripMenuItem(text);
+                mi.Click += delegate { OnLimitSelected(val); };
+                menu.Items.Add(mi);
+            }
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            _menuPause = new ToolStripMenuItem("暫停充電");
+            _menuPause.Click += delegate { OnPauseToggle(); };
+            menu.Items.Add(_menuPause);
+
+            _menuDischarge = new ToolStripMenuItem("強制放電至上限");
+            _menuDischarge.Enabled = _battery.CanForceDischarge;
+            _menuDischarge.Click += delegate { OnDischargeToggle(); };
+            menu.Items.Add(_menuDischarge);
+
+            _menuAutoStart = new ToolStripMenuItem("開機自動啟動");
+            _menuAutoStart.CheckOnClick = true;
+            _menuAutoStart.Checked = BatteryService.IsAutoStartEnabled();
+            _menuAutoStart.Click += delegate { OnAutoStartToggled(_menuAutoStart.Checked); };
+            menu.Items.Add(_menuAutoStart);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem mExit = new ToolStripMenuItem("結束 MacBatt");
+            mExit.Click += delegate { Application.Current.Shutdown(); };
+            menu.Items.Add(mExit);
+
+            _notifyIcon.ContextMenuStrip = menu;
+        }
+
+        private static void TogglePanel()
+        {
+            if (_window.IsVisible) { _window.Hide(); return; }
+            if ((DateTime.UtcNow - _window.LastDeactivatedUtc).TotalMilliseconds < 220) return;
+            ShowPanel();
+        }
+
+        private static void ShowPanel()
+        {
+            RefreshNow();
+            _window.PositionBottomRight();
+            _window.Show();
+            _window.Activate();
+        }
+
+        private static void RefreshNow()
+        {
+            try
+            {
+                BatterySnapshot snap = _battery.GetSnapshotAndRunAutomation();
+                _latestSnap = snap;
+                _window.UpdateSnapshot(snap, _battery.Settings, _battery.DaysSinceLastCalibration());
+                UpdateTrayVisual(snap);
+            }
+            catch { }
+        }
+
+        private static void UpdateTrayVisual(BatterySnapshot snap)
+        {
+            TrayIconStyle style = (TrayIconStyle)_battery.Settings.TrayStyle;
+            Icon newIcon = TrayIconRenderer.CreateIcon(snap, style);
+            Icon oldIcon = _currentIcon;
+            _currentIcon = newIcon;
+            _notifyIcon.Icon = newIcon;
+            if (oldIcon != null) oldIcon.Dispose();
+
+            string cur = snap.CurrentMa.HasValue ? string.Format("{0:+0.00;-0.00;0.00}A", snap.CurrentMa.Value / 1000.0) : "--A";
+            string tip = string.Format("MacBatt {0}% | {1} | {2}", snap.Percent, snap.StateLabel, cur);
+            if (tip.Length > 63) tip = tip.Substring(0, 63);
+            _notifyIcon.Text = tip;
+
+            if (_menuPause != null) _menuPause.Text = snap.IsPaused ? "恢復充電" : "暫停充電";
+            if (_menuDischarge != null) _menuDischarge.Text = snap.IsForceDischarging ? "停止放電（恢復 AC）" : "強制放電至上限";
+        }
+
+        private static void RunAsyncAction(Action work)
+        {
+            if (_isBusy) return;
+            _isBusy = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { work(); } catch { }
+                if (_window != null)
+                {
+                    _window.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _isBusy = false;
+                        RefreshNow();
+                    }));
+                }
+            });
+        }
+
+        private static void OnLimitSelected(int percent)
+        {
+            RunAsyncAction(delegate { _battery.SetChargeLimit(percent); });
+        }
+
+        private static void OnPauseToggle()
+        {
+            BatterySnapshot s = _latestSnap;
+            RunAsyncAction(delegate
+            {
+                if (s != null && s.IsPaused) _battery.ResumeCharging();
+                else _battery.PauseCharging();
+            });
+        }
+
+        private static void OnDischargeToggle()
+        {
+            BatterySnapshot s = _latestSnap;
+            RunAsyncAction(delegate
+            {
+                if (s != null && s.IsForceDischarging) _battery.RestoreAcPower();
+                else _battery.StartDischargeTo(_battery.Settings.TargetLimit);
+            });
+        }
+
+        private static void OnMaintenanceToggle()
+        {
+            BatterySnapshot s = _latestSnap;
+            RunAsyncAction(delegate
+            {
+                if (s != null && s.IsMaintaining) _battery.StopMaintenance();
+                else _battery.StartMaintenance();
+            });
+        }
+
+        private static void OnSailingChanged(bool enabled, int lowLimit)
+        {
+            RunAsyncAction(delegate { _battery.UpdateSailing(enabled, lowLimit); });
+        }
+
+        private static void OnHeatChanged(bool enabled, int tempC)
+        {
+            RunAsyncAction(delegate { _battery.UpdateHeatProtection(enabled, tempC); });
+        }
+
+        private static void OnMaintDaysChanged(int days)
+        {
+            _battery.UpdateMaintenanceDays(days);
+            RefreshNow();
+        }
+
+        private static void OnTrayStyleChanged(TrayIconStyle style)
+        {
+            _battery.UpdateTrayStyle(style);
+            RefreshNow();
+        }
+
+        private static void OnAutoStartToggled(bool enabled)
+        {
+            try
+            {
+                BatteryService.SetAutoStart(enabled);
+                if (_window != null) _window.SetAutoStartChecked(enabled);
+                if (_menuAutoStart != null) _menuAutoStart.Checked = enabled;
+            }
+            catch { }
+        }
+
+        private static void Cleanup()
+        {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            if (_pollTimer != null) { _pollTimer.Stop(); _pollTimer = null; }
+            if (_notifyIcon != null) { _notifyIcon.Visible = false; _notifyIcon.Dispose(); _notifyIcon = null; }
+            if (_currentIcon != null) { _currentIcon.Dispose(); _currentIcon = null; }
+            if (_battery != null) { _battery.Dispose(); _battery = null; }
+            if (_mutex != null) { try { _mutex.ReleaseMutex(); } catch { } _mutex.Dispose(); _mutex = null; }
+        }
+    }
+}
