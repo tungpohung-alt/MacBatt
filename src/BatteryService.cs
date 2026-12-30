@@ -14,6 +14,7 @@ namespace MacBatt
         // 航行模式（上下限區間）
         public bool SailingEnabled = true;
         public int SailingLowLimit = 50;
+        public bool IsSailingCoast = false;
 
         // 高溫保護
         public bool HeatProtectionEnabled = true;
@@ -112,6 +113,7 @@ namespace MacBatt
         private bool _isMaintaining = false;
         private DateTime _soakStartUtc = DateTime.MinValue;
         private string _maintenanceStage = "";
+        private bool? _lastAcConnected = null;
 
         public BatteryService(SmcClient smc)
         {
@@ -127,16 +129,25 @@ namespace MacBatt
             else if (_smc.KeyExists("ACEN")) _dischargeKey = "ACEN";
             else                             _dischargeKey = null;
 
+            _isSailingCoast = _settings.IsSailingCoast;
+
             // 若目前硬體有合法 BCLM (20-100) 且未處於暫停狀態，同步 TargetLimit
+            // 但若正處於航行待命狀態且硬體 BCLM 等於 SailingLowLimit，絕不覆蓋 TargetLimit
             int? hwBclm = _smc.ReadUInt8("BCLM");
             if (hwBclm.HasValue && hwBclm.Value >= 20 && hwBclm.Value <= 100 && !_settings.IsPaused)
             {
-                _settings.TargetLimit = hwBclm.Value;
-                if (_settings.SailingLowLimit >= _settings.TargetLimit)
+                bool isCoastingAtLow = _settings.SailingEnabled && _settings.IsSailingCoast && hwBclm.Value == _settings.SailingLowLimit;
+                if (!isCoastingAtLow && hwBclm.Value != _settings.TargetLimit)
                 {
-                    _settings.SailingLowLimit = Math.Max(20, _settings.TargetLimit - 10);
+                    _settings.TargetLimit = hwBclm.Value;
+                    _isSailingCoast = false;
+                    _settings.IsSailingCoast = false;
+                    if (_settings.SailingLowLimit >= _settings.TargetLimit)
+                    {
+                        _settings.SailingLowLimit = Math.Max(20, _settings.TargetLimit - 10);
+                    }
+                    SaveSettings();
                 }
-                SaveSettings();
             }
         }
 
@@ -215,6 +226,22 @@ namespace MacBatt
             }
         }
 
+        private void EnterSailingCoast()
+        {
+            _isSailingCoast = true;
+            _settings.IsSailingCoast = true;
+            SaveSettings();
+            ApplyHardwareLimit(_settings.SailingLowLimit, CalculateBfcl(_settings.SailingLowLimit));
+        }
+
+        private void ExitSailingCoast()
+        {
+            _isSailingCoast = false;
+            _settings.IsSailingCoast = false;
+            SaveSettings();
+            ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+        }
+
         public void SetChargeLimit(int percent)
         {
             if (percent < 20) percent = 20;
@@ -225,6 +252,7 @@ namespace MacBatt
             _soakStartUtc = DateTime.MinValue;
             _maintenanceStage = "";
             _isSailingCoast = false;
+            _settings.IsSailingCoast = false;
             _isHeatPaused = false;
             _settings.IsPaused = false;
             _settings.TargetLimit = percent;
@@ -242,6 +270,7 @@ namespace MacBatt
             if (_isForceDischarging) RestoreAcPower();
             _isMaintaining = false;
             _isSailingCoast = false;
+            _settings.IsSailingCoast = false;
             _isHeatPaused = false;
             _settings.IsPaused = true;
             SaveSettings();
@@ -293,6 +322,7 @@ namespace MacBatt
             if (_isForceDischarging) RestoreAcPower();
             _settings.IsPaused = false;
             _isSailingCoast = false;
+            _settings.IsSailingCoast = false;
             _isHeatPaused = false;
             _isMaintaining = true;
             _soakStartUtc = DateTime.MinValue;
@@ -316,10 +346,27 @@ namespace MacBatt
             if (lowLimit < 20) lowLimit = 20;
             if (lowLimit >= _settings.TargetLimit) lowLimit = Math.Max(20, _settings.TargetLimit - 5);
             _settings.SailingLowLimit = lowLimit;
-            if (!enabled && _isSailingCoast)
+
+            if (!enabled)
             {
-                _isSailingCoast = false;
-                ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                if (_isSailingCoast) ExitSailingCoast();
+                else SaveSettings();
+                return;
+            }
+
+            if (_settings.TargetLimit < 100 && !_settings.IsPaused && !_isMaintaining && !_isForceDischarging && !_isHeatPaused)
+            {
+                BatterySnapshot cur = ReadSnapshotRaw();
+                if (cur.Percent > _settings.SailingLowLimit)
+                {
+                    EnterSailingCoast();
+                    return;
+                }
+                else if (_isSailingCoast && cur.Percent <= _settings.SailingLowLimit)
+                {
+                    ExitSailingCoast();
+                    return;
+                }
             }
             SaveSettings();
         }
@@ -447,6 +494,9 @@ namespace MacBatt
         public BatterySnapshot GetSnapshotAndRunAutomation()
         {
             BatterySnapshot snap = ReadSnapshotRaw();
+            bool isFirstPoll = !_lastAcConnected.HasValue;
+            bool justPluggedIn = _lastAcConnected.HasValue && !_lastAcConnected.Value && snap.AcConnected;
+            _lastAcConnected = snap.AcConnected;
 
             // 1. 安全強制放電監控（達目標 / <=20% / 電池過熱 >=45°C / 拔掉電源 -> 立即復原 AC）
             if (_isForceDischarging)
@@ -458,7 +508,17 @@ namespace MacBatt
                 if (shouldStop)
                 {
                     RestoreAcPower();
-                    ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                    if (_settings.SailingEnabled && _settings.TargetLimit < 100 && snap.Percent > _settings.SailingLowLimit)
+                    {
+                        EnterSailingCoast();
+                        snap.IsSailingCoast = true;
+                        snap.BclmLimit = _settings.SailingLowLimit;
+                        snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
+                    }
+                    else
+                    {
+                        ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                    }
                     snap.IsForceDischarging = false;
                 }
                 return snap;
@@ -516,21 +576,31 @@ namespace MacBatt
                 if (_isHeatPaused) return snap;
             }
 
-            // 4. 航行模式（上下限區間：充到 TargetLimit 后降至 SailingLowLimit，等掉回低點再補回）
+            // 4. 航行模式（上下限區間：在 (SailingLowLimit, TargetLimit] 區間內插電或達上限皆鎖定待命，直到 <= SailingLowLimit 才補電）
             if (_settings.SailingEnabled && _settings.TargetLimit < 100 && _settings.SailingLowLimit < _settings.TargetLimit)
             {
-                if (!_isSailingCoast && snap.AcConnected && snap.Percent >= _settings.TargetLimit)
+                bool reachedUpper = snap.AcConnected &&
+                    (snap.Percent >= _settings.TargetLimit ||
+                     (snap.Percent >= (_settings.TargetLimit - 2) && !snap.IsCharging && !snap.IsDischarging));
+                bool enteredBandOnPlugOrBoot = (isFirstPoll || justPluggedIn) && snap.Percent > _settings.SailingLowLimit;
+
+                if (!_isSailingCoast && (reachedUpper || enteredBandOnPlugOrBoot))
                 {
-                    _isSailingCoast = true;
-                    int lowBfcl = Math.Max(1, _settings.SailingLowLimit - 2);
-                    ApplyHardwareLimit(_settings.SailingLowLimit, lowBfcl);
+                    EnterSailingCoast();
                     snap.IsSailingCoast = true;
+                    snap.BclmLimit = _settings.SailingLowLimit;
+                    snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
                 }
                 else if (_isSailingCoast && snap.Percent <= _settings.SailingLowLimit)
                 {
-                    _isSailingCoast = false;
-                    ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                    ExitSailingCoast();
                     snap.IsSailingCoast = false;
+                    snap.BclmLimit = _settings.TargetLimit;
+                    snap.BfclLimit = CalculateBfcl(_settings.TargetLimit);
+                }
+                else if (_isSailingCoast && snap.BclmLimit.HasValue && snap.BclmLimit.Value != _settings.SailingLowLimit)
+                {
+                    ApplyHardwareLimit(_settings.SailingLowLimit, CalculateBfcl(_settings.SailingLowLimit));
                 }
             }
 
