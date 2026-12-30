@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -7,9 +8,10 @@ using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
-namespace MacBattTray
+namespace MacBootCampBattery
 {
     /// <summary>
     /// AlDente / macOS Sonoma 深色玻璃雙分頁控制面板（總覽 | 保養與排程）。
@@ -89,11 +91,12 @@ namespace MacBattTray
         private BatterySnapshot _lastSnapshot;
         private AppSettings _settings;
 
+        public bool SuppressAutoHide = false;
         public DateTime LastDeactivatedUtc { get { return _lastDeactivatedUtc; } }
 
         public MainWindow()
         {
-            Title = "MacBatt";
+            Title = "MacBootCampBattery";
             Width = Theme.WindowWidth + 28;
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
@@ -139,7 +142,7 @@ namespace MacBattTray
             titleRow.Children.Add(iconBox);
 
             StackPanel titleText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleText.Children.Add(new TextBlock { Text = "MacBatt", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex) });
+            titleText.Children.Add(new TextBlock { Text = "MacBootCampBattery", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex) });
             _txtUpdated = new TextBlock { Text = "SMC 讀取中...", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) };
             titleText.Children.Add(_txtUpdated);
             titleRow.Children.Add(titleText);
@@ -786,8 +789,41 @@ namespace MacBattTray
             if (HeatProtectionChanged != null) HeatProtectionChanged(_chkHeat.IsChecked == true, t);
         }
 
+        public void SaveScreenshot(string outPath)
+        {
+            UpdateLayout();
+            double w = ActualWidth > 0 ? ActualWidth : Width;
+            double h = ActualHeight > 0 ? ActualHeight : DesiredSize.Height;
+            if (w <= 0 || h <= 0) return;
+
+            double pad = 8.0;
+            double scale = 2.0;
+            int pxW = (int)Math.Ceiling((w + pad * 2.0) * scale);
+            int pxH = (int)Math.Ceiling((h + pad * 2.0) * scale);
+
+            DrawingVisual dv = new DrawingVisual();
+            using (DrawingContext dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(Theme.Brush("#0D1117"), null, new Rect(0, 0, w + pad * 2.0, h + pad * 2.0));
+                VisualBrush vb = new VisualBrush(this);
+                vb.Stretch = Stretch.None;
+                dc.DrawRectangle(vb, null, new Rect(pad, pad, w, h));
+            }
+
+            RenderTargetBitmap rtb = new RenderTargetBitmap(pxW, pxH, 96.0 * scale, 96.0 * scale, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+
+            PngBitmapEncoder enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (FileStream fs = File.Create(outPath))
+            {
+                enc.Save(fs);
+            }
+        }
+
         private void OnWindowDeactivated(object sender, EventArgs e)
         {
+            if (SuppressAutoHide) return;
             _lastDeactivatedUtc = DateTime.UtcNow;
             Hide();
         }
