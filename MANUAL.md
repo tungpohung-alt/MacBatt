@@ -1,9 +1,9 @@
-# MacBootCampBattery 使用與疑難排解手冊 (Manual)
+# MacBatt 使用與疑難排解手冊 (Manual)
 
 ## 1. 初次安裝與啟動
-1. 解壓縮 `MacBootCampBattery-v2.0-Portable.zip` 到固定位置（例如 `C:\Tools\MacBootCampBattery\`，請勿直接放在壓縮檔內執行）。
-2. 確認 **`MacBootCampBattery.exe`** 與 **`inpoutx64.dll`** 在同一層資料夾。
-3. 雙擊 `MacBootCampBattery.exe`：
+1. 解壓縮 `MacBatt-v2.1-Portable.zip` 到固定位置（例如 `C:\Tools\MacBatt\`，請勿直接放在壓縮檔內執行）。
+2. 確認 **`MacBatt.exe`** 與 **`inpoutx64.dll`** 在同一層資料夾。
+3. 雙擊 `MacBatt.exe`：
    - 第一次執行會提示需要「系統管理員權限」來載入 `InpOut` 核心驅動。點「確定」並在 UAC 視窗選「是」。
    - 驅動初始化完成後，系統匣（右下角箭頭內或工作列）就會出現電池圖示。可將其拖曳到工作列常駐顯示。
 
@@ -24,25 +24,26 @@
 
 ## 3. 常見問題 (FAQ)
 - **Q1：從 macOS（使用 BattOpt / AlDente）切進 Windows 後卡在 40% 不充電？**
-  - 部分 macOS 工具會把 `BCLM` 改寫成 `10`（或開啟 `CH0B`）來暫停充電；開啟 MacBootCampBattery 點一下想要的上限（如 `60%` 或 `80%`）就會自動解鎖 `CH0B/CH0C` 並恢復充電。
+  - 部分 macOS 工具會把 `BCLM` 改寫成 `10`（或開啟 `CH0B`）來暫停充電；開啟 MacBatt 點一下想要的上限（如 `60%` 或 `80%`）就會自動解鎖 `CH0B/CH0C` 並恢復充電。
 - **Q2：設定完 60% 之後，MagSafe 燈號還是綠燈？**
   - 確認電量是否已 ≥ `58%`（`BFCL` 門檻）。若電量低於門檻仍顯示綠燈，可點一下面板上的 `60%` 按鈕重新寫入 `BFCL` 或重新插拔 MagSafe 一次。
 - **Q3：支援哪些 MacBook 型號？回報實測資料要提供什麼？**
   - 支援具備 `ACPI\APP0001` 的 Intel MacBook（2012–2020）。
   - 若你在其他年份機型測試，歡迎到 GitHub Issue 回報面板右下角顯示的 **型號** 與 **通訊模式**（例：`MacBookPro15,1 · MMIO 0x...` 或 `MacBookPro14,3 · Port 0x300`），以及強制放電／溫度是否正常。
 - **Q4：防毒軟體警示 `inpoutx64.dll` 怎麼辦？**
-  - `inpoutx64.dll` 是開源 MIT 驅動（`www.highrez.co.uk`），因提供底層 I/O 埠存取而可能被誤判或被部分遊戲防作弊系統擋下。若要玩啟用核心層防作弊的遊戲，建議先關閉 MacBootCampBattery 或確認不衝突。
+  - `inpoutx64.dll` 是開源 MIT 驅動（`www.highrez.co.uk`），因提供底層 I/O 埠存取而可能被誤判或被部分遊戲防作弊系統擋下。若要玩啟用核心層防作弊的遊戲，建議先關閉 MacBatt 或確認不衝突。
 - **Q5：如何完全移除或恢復原廠設定？**
   1. 先在面板內點 **`充滿 100%`**，並取消勾選 **`開機自動啟動`**。
-  2. 結束 MacBootCampBattery 並刪除程式資料夾與 `%LOCALAPPDATA%\MacBootCampBattery\`。
+  2. 結束 MacBatt 並刪除程式資料夾與 `%LOCALAPPDATA%\MacBatt\`。
   3. 如有需要，關機後長按左側 `Shift + Control + Option + 電源鍵` 10 秒重置 Intel SMC。
 
 ## 4. 命令列啟動參數
-- `MacBootCampBattery.exe`：靜默啟動並收納在系統匣。
-- `MacBootCampBattery.exe --show`：啟動並立刻展開控制面板。
-- `MacBootCampBattery.exe --show --tab=care`：啟動並直接開啟「保養與排程」分頁。
-- `MacBootCampBattery.exe --export-icons=路徑.png`：輸出三種系統匣圖示的對照預覽圖。
-- `MacBootCampBattery.exe --export-screenshots=資料夾`：使用 WPF `RenderTargetBitmap` 輸出乾淨無背景雜訊的雙分頁高解析截圖。
+- `MacBatt.exe`：靜默啟動並收納在系統匣。
+- `MacBatt.exe --show`：啟動並立刻展開控制面板。
+- `MacBatt.exe --show --tab=care`：啟動並直接開啟「保養與排程」分頁。
+- `MacBatt.exe --lang=en` / `--lang=zh`：啟動時暫時指定英文或繁體中文介面。
+- `MacBatt.exe --export-icons=路徑.png`：輸出三種系統匣圖示的對照預覽圖。
+- `MacBatt.exe --export-screenshots=資料夾`：使用 WPF `RenderTargetBitmap` 輸出乾淨無背景雜訊的中英文雙語截圖。
 
 ## 5. 設定檔位置
-`%LOCALAPPDATA%\MacBootCampBattery\settings.json`（JSON 格式，隨時可檢視或刪除重置）。
+`%LOCALAPPDATA%\MacBatt\settings.json`（JSON 格式，包含 `Language` 欄位，隨時可檢視或刪除重置）。
