@@ -103,6 +103,8 @@ namespace MacBatt
         // State
         private bool _isDraggingLimit = false;
         private bool _isDraggingSailing = false;
+        private int _lastCommittedLimit = -1;
+        private int _lastCommittedSailingLow = -1;
         private bool _suppressEvents = false;
         private DateTime _lastDeactivatedUtc = DateTime.MinValue;
         private BatterySnapshot _lastSnapshot;
@@ -233,12 +235,13 @@ namespace MacBatt
             limitTop.Children.Add(_txtLimitBig);
             limitSp.Children.Add(limitTop);
 
-            _sliderLimit = new Slider { Minimum = 20, Maximum = 100, Value = 60, TickFrequency = 5, IsSnapToTickEnabled = true, Margin = new Thickness(0, 8, 0, 9), Cursor = Cursors.Hand };
+            _sliderLimit = new Slider { Minimum = 20, Maximum = 100, Value = 60, TickFrequency = 5, SmallChange = 5, LargeChange = 5, IsSnapToTickEnabled = true, IsMoveToPointEnabled = true, Margin = new Thickness(0, 8, 0, 9), Cursor = Cursors.Hand };
             _sliderLimit.Style = BuildAppleSliderStyle(Theme.AppleBlueHex);
             _sliderLimit.ValueChanged += OnLimitSliderValueChanged;
             _sliderLimit.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(delegate { _isDraggingLimit = true; }));
             _sliderLimit.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(OnLimitSliderDragCompleted));
-            _sliderLimit.PreviewMouseLeftButtonUp += OnLimitSliderMouseUp;
+            _sliderLimit.MouseLeftButtonUp += OnLimitSliderMouseUp;
+            _sliderLimit.KeyUp += OnLimitSliderKeyUp;
             limitSp.Children.Add(_sliderLimit);
 
             UniformGrid presetGrid = new UniformGrid { Columns = Theme.PresetLimits.Length, Rows = 1 };
@@ -394,12 +397,13 @@ namespace MacBatt
             sailHdr.Children.Add(_txtSailingVal);
             spSail.Children.Add(sailHdr);
 
-            _sliderSailingLow = new Slider { Minimum = 20, Maximum = 95, Value = 50, TickFrequency = 5, IsSnapToTickEnabled = true, Margin = new Thickness(0, 6, 0, 3), Cursor = Cursors.Hand };
+            _sliderSailingLow = new Slider { Minimum = 20, Maximum = 95, Value = 50, TickFrequency = 5, SmallChange = 5, LargeChange = 5, IsSnapToTickEnabled = true, IsMoveToPointEnabled = true, Margin = new Thickness(0, 6, 0, 3), Cursor = Cursors.Hand };
             _sliderSailingLow.Style = BuildAppleSliderStyle(Theme.AppleBlueHex);
             _sliderSailingLow.ValueChanged += OnSailingSliderValueChanged;
             _sliderSailingLow.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler(delegate { _isDraggingSailing = true; }));
-            _sliderSailingLow.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(delegate { _isDraggingSailing = false; OnSailingUiChanged(null, null); }));
-            _sliderSailingLow.PreviewMouseLeftButtonUp += delegate { if (!_isDraggingSailing) OnSailingUiChanged(null, null); };
+            _sliderSailingLow.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler(delegate { _isDraggingSailing = false; CommitSailingIfChanged(); }));
+            _sliderSailingLow.MouseLeftButtonUp += delegate { if (!_isDraggingSailing) CommitSailingIfChanged(); };
+            _sliderSailingLow.KeyUp += OnSailingSliderKeyUp;
             spSail.Children.Add(_sliderSailingLow);
 
             _txtSailingDesc = new TextBlock { Text = "充至 60% 停止，低於 50% 才重新補電（防微充）", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) };
@@ -423,7 +427,7 @@ namespace MacBatt
                 int t = Theme.HeatThresholds[i];
                 Button hb = CreatePresetButton(string.Format("{0}°C", t), 25);
                 hb.Margin = new Thickness(i == 0 ? 0 : 3, 0, i == Theme.HeatThresholds.Length - 1 ? 0 : 3, 0);
-                hb.Click += delegate { if (!_suppressEvents && HeatProtectionChanged != null) HeatProtectionChanged(_chkHeat.IsChecked == true, t); };
+                hb.Click += delegate { if (!_suppressEvents && HeatProtectionChanged != null) HeatProtectionChanged(true, t); };
                 _heatButtons.Add(hb);
                 heatGrid.Children.Add(hb);
             }
@@ -667,6 +671,7 @@ namespace MacBatt
                 {
                     _suppressEvents = true;
                     _sliderLimit.Value = Math.Max(20, Math.Min(100, settings.TargetLimit));
+                    _lastCommittedLimit = (int)Math.Round(_sliderLimit.Value);
                     _suppressEvents = false;
                     _txtLimitBig.Text = string.Format("{0}%", settings.TargetLimit);
                 }
@@ -677,23 +682,33 @@ namespace MacBatt
             HighlightButtons(_presetButtons, Theme.PresetLimits, (snap.IsPaused || snap.IsMaintaining) ? -1 : settings.TargetLimit);
 
             // Discharge button state
-            _btnDischarge.IsEnabled = snap.CanForceDischarge;
             if (!snap.CanForceDischarge)
             {
+                _btnDischarge.IsEnabled = false;
                 _btnDischarge.Content = L10n.T("不支援放電", "No Disch.");
+                _btnDischarge.ToolTip = L10n.T("此機型 SMC 不支援強制放電", "Force discharge not supported on this Mac");
                 _btnDischarge.Opacity = 0.45;
+                _btnDischarge.Background = Theme.Brush("#220A84FF");
+                _btnDischarge.Foreground = Theme.Brush("#7AC0FF");
             }
             else if (snap.IsForceDischarging)
             {
+                _btnDischarge.IsEnabled = true;
                 _btnDischarge.Content = L10n.T("停止放電", "Stop Disch.");
+                _btnDischarge.ToolTip = L10n.T("立即停止放電並恢復 AC 供電", "Stop discharging and restore AC");
                 _btnDischarge.Opacity = 1.0;
                 _btnDischarge.Background = Theme.Brush(Theme.AppleBlueHex);
                 _btnDischarge.Foreground = Brushes.White;
             }
             else
             {
+                bool canStartDisch = snap.AcConnected && snap.Percent > settings.TargetLimit && snap.Percent > 20;
+                _btnDischarge.IsEnabled = canStartDisch;
                 _btnDischarge.Content = L10n.T("放電至上限", "Discharge");
-                _btnDischarge.Opacity = (snap.AcConnected && snap.Percent > settings.TargetLimit) ? 1.0 : 0.65;
+                _btnDischarge.ToolTip = canStartDisch
+                    ? L10n.T("暫時改用電池放電降至上限", "Discharge on battery down to limit")
+                    : L10n.T("需插電且電量高於上限 (>20%) 才能放電", "Requires AC and battery above limit (>20%)");
+                _btnDischarge.Opacity = canStartDisch ? 1.0 : 0.45;
                 _btnDischarge.Background = Theme.Brush("#220A84FF");
                 _btnDischarge.Foreground = Theme.Brush("#7AC0FF");
             }
@@ -794,7 +809,8 @@ namespace MacBatt
             if (!_isDraggingSailing)
             {
                 _sliderSailingLow.Value = Math.Max(20, Math.Min(_sliderSailingLow.Maximum, settings.SailingLowLimit));
-                _txtSailingVal.Text = string.Format("{0}%", (int)Math.Round(_sliderSailingLow.Value));
+                _lastCommittedSailingLow = (int)Math.Round(_sliderSailingLow.Value);
+                _txtSailingVal.Text = string.Format("{0}%", _lastCommittedSailingLow);
             }
             _sliderSailingLow.IsEnabled = settings.SailingEnabled && settings.TargetLimit > 25;
             _txtSailingDesc.Text = settings.SailingEnabled
@@ -848,11 +864,20 @@ namespace MacBatt
 
         private void TriggerSetLimit(int val)
         {
+            _lastCommittedLimit = val;
             _txtLimitBig.Text = string.Format("{0}%", val);
             _suppressEvents = true;
             _sliderLimit.Value = val;
             _suppressEvents = false;
             HighlightButtons(_presetButtons, Theme.PresetLimits, val);
+            if (LimitSelected != null) LimitSelected(val);
+        }
+
+        private void CommitLimitIfChanged()
+        {
+            int val = (int)Math.Round(_sliderLimit.Value);
+            if (val == _lastCommittedLimit) return;
+            _lastCommittedLimit = val;
             if (LimitSelected != null) LimitSelected(val);
         }
 
@@ -867,12 +892,17 @@ namespace MacBatt
         private void OnLimitSliderDragCompleted(object sender, DragCompletedEventArgs e)
         {
             _isDraggingLimit = false;
-            if (LimitSelected != null) LimitSelected((int)Math.Round(_sliderLimit.Value));
+            CommitLimitIfChanged();
         }
 
         private void OnLimitSliderMouseUp(object sender, MouseButtonEventArgs e)
         {
-            if (!_isDraggingLimit && LimitSelected != null) LimitSelected((int)Math.Round(_sliderLimit.Value));
+            if (!_isDraggingLimit) CommitLimitIfChanged();
+        }
+
+        private void OnLimitSliderKeyUp(object sender, KeyEventArgs e)
+        {
+            if (IsSliderNavKey(e.Key)) CommitLimitIfChanged();
         }
 
         private void OnSailingSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -881,10 +911,31 @@ namespace MacBatt
             _txtSailingVal.Text = string.Format("{0}%", (int)Math.Round(_sliderSailingLow.Value));
         }
 
+        private void CommitSailingIfChanged()
+        {
+            int val = (int)Math.Round(_sliderSailingLow.Value);
+            if (val == _lastCommittedSailingLow) return;
+            _lastCommittedSailingLow = val;
+            if (SailingChanged != null) SailingChanged(_chkSailing.IsChecked == true, val);
+        }
+
+        private void OnSailingSliderKeyUp(object sender, KeyEventArgs e)
+        {
+            if (IsSliderNavKey(e.Key)) CommitSailingIfChanged();
+        }
+
+        private static bool IsSliderNavKey(Key k)
+        {
+            return k == Key.Left || k == Key.Right || k == Key.Up || k == Key.Down ||
+                   k == Key.Home || k == Key.End || k == Key.PageUp || k == Key.PageDown;
+        }
+
         private void OnSailingUiChanged(object sender, RoutedEventArgs e)
         {
             if (_suppressEvents) return;
-            if (SailingChanged != null) SailingChanged(_chkSailing.IsChecked == true, (int)Math.Round(_sliderSailingLow.Value));
+            int val = (int)Math.Round(_sliderSailingLow.Value);
+            _lastCommittedSailingLow = val;
+            if (SailingChanged != null) SailingChanged(_chkSailing.IsChecked == true, val);
         }
 
         private void OnHeatToggleChanged(object sender, RoutedEventArgs e)
