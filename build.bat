@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 set "WPF=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
-set "OUT=%~dp0dist\MacBootCampBattery"
+set "OUT=%~dp0dist\MacBatt"
 
 if not exist "%CSC%" (
   echo [ERROR] Built-in .NET Framework 4.8 csc.exe not found.
@@ -14,10 +14,10 @@ if not exist "%CSC%" (
 if exist "%OUT%" rmdir /s /q "%OUT%"
 mkdir "%OUT%"
 
-echo [1/2] Compiling MacBootCampBattery.exe ...
+echo [1/2] Compiling MacBatt.exe ...
 "%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /utf8output ^
   /win32manifest:src\app.manifest ^
-  /out:"%OUT%\MacBootCampBattery.exe" ^
+  /out:"%OUT%\MacBatt.exe" ^
   /r:"%WPF%\PresentationFramework.dll" ^
   /r:"%WPF%\PresentationCore.dll" ^
   /r:"%WPF%\WindowsBase.dll" ^
@@ -26,6 +26,7 @@ echo [1/2] Compiling MacBootCampBattery.exe ...
   /r:"System.Drawing.dll" ^
   /r:"System.Management.dll" ^
   /r:"System.Web.Extensions.dll" ^
+  src\L10n.cs ^
   src\Theme.cs ^
   src\SmcClient.cs ^
   src\BatteryService.cs ^
@@ -50,5 +51,5 @@ xcopy /e /i /q src "%OUT%\src" >nul
 xcopy /e /i /q drivers "%OUT%\drivers" >nul
 if exist assets xcopy /e /i /q assets "%OUT%\assets" >nul
 
-echo [DONE] Built %OUT%\MacBootCampBattery.exe
+echo [DONE] Built %OUT%\MacBatt.exe
 exit /b 0
