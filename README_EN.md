@@ -1,4 +1,4 @@
-# MacBattTray — Open-Source Battery Limiter & Care Tool for Boot Camp Windows
+# MacBootCampBattery — Open-Source Battery Limiter & Care Tool for Boot Camp Windows
 
 **[繁體中文](README.md) ｜ [English](README_EN.md) ｜ [Manual (MANUAL.md)](MANUAL.md)**
 
@@ -43,8 +43,8 @@ An **open-source, portable, zero-dependency** Windows System Tray utility for **
 ---
 
 ## 🚀 Quick Start
-1. Extract `MacBattTray-v2.0-Portable.zip` to a permanent folder (keep `MacBattTray.exe` and `inpoutx64.dll` together).
-2. Run `MacBattTray.exe`. On the **first run**, approve the one-time UAC prompt so `inpoutx64.dll` can load its kernel driver.
+1. Extract `MacBootCampBattery-v2.0-Portable.zip` to a permanent folder (keep `MacBootCampBattery.exe` and `inpoutx64.dll` together).
+2. Run `MacBootCampBattery.exe`. On the **first run**, approve the one-time UAC prompt so `inpoutx64.dll` can load its kernel driver.
 3. Left-click the tray icon to toggle the panel; right-click for quick limits and settings.
 
 ## 🛠 Build from Source
