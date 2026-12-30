@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -29,7 +30,9 @@ namespace MacBatt
         private static ToolStripMenuItem _menuLang;
         private static ToolStripMenuItem _menuExit;
         private static ToolStripMenuItem[] _menuLimits;
-        private static bool _isBusy = false;
+        private static readonly object _queueLock = new object();
+        private static readonly Queue<Action> _actionQueue = new Queue<Action>();
+        private static bool _isWorkerRunning = false;
 
         [STAThread]
         public static void Main(string[] args)
@@ -221,7 +224,7 @@ namespace MacBatt
 
                 _pollTimer = new DispatcherTimer();
                 _pollTimer.Interval = TimeSpan.FromSeconds(Theme.PollIntervalSeconds);
-                _pollTimer.Tick += delegate { if (!_isBusy) RefreshNow(); };
+                _pollTimer.Tick += delegate { if (!IsBusy()) RefreshNow(); };
                 _pollTimer.Start();
 
                 if (showOnStart)
@@ -246,11 +249,29 @@ namespace MacBatt
             catch { return false; }
         }
 
+        private static bool IsBusy()
+        {
+            lock (_queueLock)
+            {
+                return _isWorkerRunning || _actionQueue.Count > 0;
+            }
+        }
+
         private static void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (e.Mode == PowerModes.Suspend)
             {
                 SafeRestoreAc();
+            }
+            else if (e.Mode == PowerModes.Resume && _window != null)
+            {
+                _window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    DispatcherTimer t = new DispatcherTimer();
+                    t.Interval = TimeSpan.FromMilliseconds(1500);
+                    t.Tick += delegate { t.Stop(); RefreshNow(); };
+                    t.Start();
+                }));
             }
         }
 
@@ -394,21 +415,48 @@ namespace MacBatt
             _notifyIcon.Text = tip;
 
             if (_menuPause != null) _menuPause.Text = snap.IsPaused ? L10n.T("恢復充電", "Resume Charging") : L10n.T("暫停充電", "Pause Charging");
-            if (_menuDischarge != null) _menuDischarge.Text = snap.IsForceDischarging ? L10n.T("停止放電（恢復 AC）", "Stop Discharge (AC)") : L10n.T("強制放電至上限", "Discharge to Limit");
+            if (_menuDischarge != null)
+            {
+                _menuDischarge.Text = snap.IsForceDischarging ? L10n.T("停止放電（恢復 AC）", "Stop Discharge (AC)") : L10n.T("強制放電至上限", "Discharge to Limit");
+                _menuDischarge.Enabled = snap.IsForceDischarging ||
+                    (snap.CanForceDischarge && snap.AcConnected && snap.Percent > _battery.Settings.TargetLimit && snap.Percent > 20);
+            }
         }
 
         private static void RunAsyncAction(Action work)
         {
-            if (_isBusy) return;
-            _isBusy = true;
+            bool shouldStart = false;
+            lock (_queueLock)
+            {
+                _actionQueue.Enqueue(work);
+                if (!_isWorkerRunning)
+                {
+                    _isWorkerRunning = true;
+                    shouldStart = true;
+                }
+            }
+            if (!shouldStart) return;
+
             ThreadPool.QueueUserWorkItem(delegate
             {
-                try { work(); } catch { }
+                while (true)
+                {
+                    Action next;
+                    lock (_queueLock)
+                    {
+                        if (_actionQueue.Count == 0)
+                        {
+                            _isWorkerRunning = false;
+                            break;
+                        }
+                        next = _actionQueue.Dequeue();
+                    }
+                    try { next(); } catch { }
+                }
                 if (_window != null)
                 {
                     _window.Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        _isBusy = false;
                         RefreshNow();
                     }));
                 }
