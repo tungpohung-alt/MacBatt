@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Media;
 
-namespace MacBootCampBattery
+namespace MacBatt
 {
     public enum TrayIconStyle
     {
@@ -40,7 +40,7 @@ namespace MacBootCampBattery
         public const string TrackBgHex       = "#33FFFFFF";
 
         // --- Layout & Fonts ---
-        public const double WindowWidth      = 396.0;
+        public const double WindowWidth      = 384.0;
         public const double CornerRadiusMain = 18.0;
         public const double CornerRadiusCard = 13.0;
         public const string FontFamilyName   = "Microsoft JhengHei UI, Segoe UI";
