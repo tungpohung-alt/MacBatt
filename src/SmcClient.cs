@@ -117,7 +117,9 @@ namespace MacBatt
                     "找不到 " + DllName + "，請確認與 MacBatt.exe 在同一資料夾。",
                     DllName + " not found. Please keep it in the same folder as MacBatt.exe."));
             if (!IsDriverReady())
-                throw new InvalidOperationException("InpOut 驅動尚未開啟，請以系統管理員身分執行一次以完成載入。");
+                throw new InvalidOperationException(L10n.T(
+                    "InpOut 驅動尚未開啟，請以系統管理員身分執行一次以完成載入。",
+                    "InpOut driver is not open. Please run once as Administrator to load it."));
 
             List<ResRange> memRanges = new List<ResRange>();
             List<ResRange> ioRanges = new List<ResRange>();
@@ -156,7 +158,9 @@ namespace MacBatt
                 pt.Dispose();
             }
 
-            throw new InvalidOperationException("找不到可用的 Apple SMC 介面（僅支援 Intel 架構 MacBook 的 Boot Camp Windows）。");
+            throw new InvalidOperationException(L10n.T(
+                "找不到可用的 Apple SMC 介面（僅支援 Intel 架構 MacBook 的 Boot Camp Windows）。",
+                "No compatible Apple SMC interface found (only Intel MacBooks running Boot Camp Windows are supported)."));
         }
 
         private static void DiscoverResources(List<ResRange> memRanges, List<ResRange> ioRanges)
