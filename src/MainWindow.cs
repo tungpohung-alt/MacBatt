@@ -11,7 +11,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
-namespace MacBootCampBattery
+namespace MacBatt
 {
     /// <summary>
     /// AlDente / macOS Sonoma 深色玻璃雙分頁控制面板（總覽 | 保養與排程）。
@@ -29,18 +29,23 @@ namespace MacBootCampBattery
         public event Action<bool, int> HeatProtectionChanged;
         public event Action<int> MaintenanceDaysChanged;
         public event Action<TrayIconStyle> TrayStyleChanged;
+        public event Action LanguageToggleRequested;
 
         // Header & Tabs
         private readonly Border _statusBadgeBorder;
         private readonly Ellipse _statusDot;
         private readonly TextBlock _txtStatusBadge;
         private readonly TextBlock _txtUpdated;
+        private readonly Button _btnLang;
+        private readonly Button _btnRefresh;
+        private readonly Button _btnHide;
         private readonly Button _tabBtnOverview;
         private readonly Button _tabBtnCare;
         private readonly StackPanel _panelOverview;
         private readonly StackPanel _panelCare;
 
         // Overview Tab Controls
+        private readonly TextBlock _lblChargeLimit;
         private readonly TextBlock _txtLimitBig;
         private readonly TextBlock _txtLimitSub;
         private readonly Slider _sliderLimit;
@@ -48,6 +53,14 @@ namespace MacBootCampBattery
         private readonly Button _btnTopUp;
         private readonly Button _btnPause;
         private readonly Button _btnDischarge;
+
+        private readonly TextBlock _lblPercentTitle;
+        private readonly TextBlock _lblCurrentTitle;
+        private readonly TextBlock _lblSourceTitle;
+        private readonly TextBlock _lblCareTitle;
+        private readonly TextBlock _lblTempTitle;
+        private readonly TextBlock _lblCycleTitle;
+        private readonly Border _cardCare;
 
         private readonly TextBlock _valPercent;
         private readonly TextBlock _subPercent;
@@ -72,11 +85,15 @@ namespace MacBootCampBattery
 
         private readonly CheckBox _chkHeat;
         private readonly List<Button> _heatButtons = new List<Button>();
+        private readonly TextBlock _lblHeatDesc;
 
+        private readonly TextBlock _lblMaintTitle;
         private readonly List<Button> _maintDayButtons = new List<Button>();
         private readonly TextBlock _txtLastMaint;
         private readonly Button _btnMaintAction;
+        private readonly TextBlock _lblMaintDesc;
 
+        private readonly TextBlock _lblIconTitle;
         private readonly List<Button> _iconStyleButtons = new List<Button>();
 
         // Footer
@@ -90,13 +107,14 @@ namespace MacBootCampBattery
         private DateTime _lastDeactivatedUtc = DateTime.MinValue;
         private BatterySnapshot _lastSnapshot;
         private AppSettings _settings;
+        private int? _lastDaysSinceMaint;
 
         public bool SuppressAutoHide = false;
         public DateTime LastDeactivatedUtc { get { return _lastDeactivatedUtc; } }
 
         public MainWindow()
         {
-            Title = "MacBootCampBattery";
+            Title = "MacBatt";
             Width = Theme.WindowWidth + 28;
             SizeToContent = SizeToContent.Height;
             WindowStyle = WindowStyle.None;
@@ -142,7 +160,7 @@ namespace MacBootCampBattery
             titleRow.Children.Add(iconBox);
 
             StackPanel titleText = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            titleText.Children.Add(new TextBlock { Text = "MacBootCampBattery", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex) });
+            titleText.Children.Add(new TextBlock { Text = "MacBatt", FontSize = 15, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex) });
             _txtUpdated = new TextBlock { Text = "SMC 讀取中...", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) };
             titleText.Children.Add(_txtUpdated);
             titleRow.Children.Add(titleText);
@@ -159,14 +177,21 @@ namespace MacBootCampBattery
             _statusBadgeBorder.Child = badgeSp;
             headerRight.Children.Add(_statusBadgeBorder);
 
-            Button btnRefresh = CreateIconButton("↻", "立即重新讀取 SMC");
-            btnRefresh.Click += delegate { if (RefreshRequested != null) RefreshRequested(); };
-            headerRight.Children.Add(btnRefresh);
+            _btnLang = CreateIconButton("EN", "Switch to English");
+            _btnLang.Width = 28;
+            _btnLang.FontSize = 10.5;
+            _btnLang.FontWeight = FontWeights.SemiBold;
+            _btnLang.Click += delegate { if (LanguageToggleRequested != null) LanguageToggleRequested(); };
+            headerRight.Children.Add(_btnLang);
 
-            Button btnHide = CreateIconButton("—", "收合至右下角系統匣");
-            btnHide.FontSize = 11;
-            btnHide.Click += delegate { Hide(); };
-            headerRight.Children.Add(btnHide);
+            _btnRefresh = CreateIconButton("↻", "立即重新讀取 SMC");
+            _btnRefresh.Click += delegate { if (RefreshRequested != null) RefreshRequested(); };
+            headerRight.Children.Add(_btnRefresh);
+
+            _btnHide = CreateIconButton("—", "收合至右下角系統匣");
+            _btnHide.FontSize = 11;
+            _btnHide.Click += delegate { Hide(); };
+            headerRight.Children.Add(_btnHide);
             Grid.SetColumn(headerRight, 1);
             header.Children.Add(headerRight);
             root.Children.Add(header);
@@ -196,7 +221,8 @@ namespace MacBootCampBattery
             limitTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             StackPanel limLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            limLeft.Children.Add(new TextBlock { Text = "充電上限 (BCLM)", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextSecondaryHex) });
+            _lblChargeLimit = new TextBlock { Text = "充電上限 (BCLM)", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextSecondaryHex) };
+            limLeft.Children.Add(_lblChargeLimit);
             _txtLimitSub = new TextBlock { Text = "BCLM --% · BFCL --%", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex), Margin = new Thickness(0, 2, 0, 0) };
             limLeft.Children.Add(_txtLimitSub);
             Grid.SetColumn(limLeft, 0);
@@ -261,7 +287,8 @@ namespace MacBootCampBattery
             // (0,0) 電池電量
             Border cPct = CreateInnerCard(new Thickness(11, 8, 11, 8));
             StackPanel spPct = new StackPanel();
-            spPct.Children.Add(CreateMetricTitle("電池電量"));
+            _lblPercentTitle = CreateMetricTitle("電池電量");
+            spPct.Children.Add(_lblPercentTitle);
             _valPercent = CreateMetricValue("--%", 16.5);
             spPct.Children.Add(_valPercent);
             _barPercentTrack = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = Theme.Brush(Theme.TrackBgHex), Margin = new Thickness(0, 5, 0, 4) };
@@ -276,7 +303,8 @@ namespace MacBootCampBattery
             // (2,0) 即時電流 / 功率
             Border cCur = CreateInnerCard(new Thickness(11, 8, 11, 8));
             StackPanel spCur = new StackPanel();
-            spCur.Children.Add(CreateMetricTitle("即時電流 (B0AC)"));
+            _lblCurrentTitle = CreateMetricTitle("即時電流 (B0AC)");
+            spCur.Children.Add(_lblCurrentTitle);
             _valCurrent = CreateMetricValue("-- A", 16.5);
             spCur.Children.Add(_valCurrent);
             _subPower = CreateMetricSub("-- W");
@@ -288,7 +316,8 @@ namespace MacBootCampBattery
             // (0,2) 供電來源
             Border cSrc = CreateInnerCard(new Thickness(11, 8, 11, 8));
             StackPanel spSrc = new StackPanel();
-            spSrc.Children.Add(CreateMetricTitle("供電來源"));
+            _lblSourceTitle = CreateMetricTitle("供電來源");
+            spSrc.Children.Add(_lblSourceTitle);
             _valSource = CreateMetricValue("--", 15);
             spSrc.Children.Add(_valSource);
             _subVoltage = CreateMetricSub("電壓 -- V");
@@ -297,28 +326,30 @@ namespace MacBootCampBattery
             cSrc.Child = spSrc;
             AddToGrid(grid, cSrc, 0, 2);
 
-            // (2,2) 保養與保護 (replaces redundant MagSafe LED card! Clickable!)
-            Border cCare = CreateInnerCard(new Thickness(11, 8, 11, 8));
-            cCare.Cursor = Cursors.Hand;
-            cCare.ToolTip = "點擊開啟「保養與排程」設定";
-            cCare.MouseEnter += delegate { cCare.Background = Theme.Brush("#20FFFFFF"); };
-            cCare.MouseLeave += delegate { cCare.Background = Theme.Brush(Theme.CardBgHex); };
-            cCare.MouseLeftButtonUp += delegate { SwitchTab(1); };
+            // (2,2) 保養與保護 (Clickable!)
+            _cardCare = CreateInnerCard(new Thickness(11, 8, 11, 8));
+            _cardCare.Cursor = Cursors.Hand;
+            _cardCare.ToolTip = "點擊開啟「保養與排程」設定";
+            _cardCare.MouseEnter += delegate { _cardCare.Background = Theme.Brush("#20FFFFFF"); };
+            _cardCare.MouseLeave += delegate { _cardCare.Background = Theme.Brush(Theme.CardBgHex); };
+            _cardCare.MouseLeftButtonUp += delegate { SwitchTab(1); };
             StackPanel spCare = new StackPanel();
-            spCare.Children.Add(CreateMetricTitle("保養與保護  ›"));
+            _lblCareTitle = CreateMetricTitle("保養與保護  ›");
+            spCare.Children.Add(_lblCareTitle);
             _valCare = CreateMetricValue("航行保護中", 15);
             _valCare.Foreground = Theme.Brush("#7AC0FF");
             spCare.Children.Add(_valCare);
             _subCare = CreateMetricSub("高溫 40°C · 定期保養");
             _subCare.Margin = new Thickness(0, 6, 0, 0);
             spCare.Children.Add(_subCare);
-            cCare.Child = spCare;
-            AddToGrid(grid, cCare, 2, 2);
+            _cardCare.Child = spCare;
+            AddToGrid(grid, _cardCare, 2, 2);
 
             // (0,4) 溫度監測
             Border cTmp = CreateInnerCard(new Thickness(11, 8, 11, 8));
             StackPanel spTmp = new StackPanel();
-            spTmp.Children.Add(CreateMetricTitle("溫度監測"));
+            _lblTempTitle = CreateMetricTitle("溫度監測");
+            spTmp.Children.Add(_lblTempTitle);
             _valTemp = CreateMetricValue("-- °C", 15);
             spTmp.Children.Add(_valTemp);
             _subTemp = CreateMetricSub("CPU -- °C");
@@ -330,7 +361,8 @@ namespace MacBootCampBattery
             // (2,4) 循環 / 充滿預估
             Border cCyc = CreateInnerCard(new Thickness(11, 8, 11, 8));
             StackPanel spCyc = new StackPanel();
-            spCyc.Children.Add(CreateMetricTitle("循環 / 預估"));
+            _lblCycleTitle = CreateMetricTitle("循環 / 預估");
+            spCyc.Children.Add(_lblCycleTitle);
             _valCycle = CreateMetricValue("-- 次", 15);
             spCyc.Children.Add(_valCycle);
             _subTime = CreateMetricSub("--");
@@ -396,7 +428,8 @@ namespace MacBootCampBattery
                 heatGrid.Children.Add(hb);
             }
             spHeat.Children.Add(heatGrid);
-            spHeat.Children.Add(new TextBlock { Text = "電池達門檻即暫停充電，降溫 4°C 後自動恢復", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) });
+            _lblHeatDesc = new TextBlock { Text = "電池達門檻即暫停充電，降溫 4°C 後自動恢復", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) };
+            spHeat.Children.Add(_lblHeatDesc);
             cardHeat.Child = spHeat;
             _panelCare.Children.Add(cardHeat);
 
@@ -407,7 +440,8 @@ namespace MacBootCampBattery
             Grid mHdr = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             mHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             mHdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            mHdr.Children.Add(new TextBlock { Text = "定期電池保養 / 校正", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex), VerticalAlignment = VerticalAlignment.Center });
+            _lblMaintTitle = new TextBlock { Text = "定期電池保養 / 校正", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex), VerticalAlignment = VerticalAlignment.Center };
+            mHdr.Children.Add(_lblMaintTitle);
             _txtLastMaint = new TextBlock { Text = "上次：尚未執行", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex), VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(_txtLastMaint, 1);
             mHdr.Children.Add(_txtLastMaint);
@@ -440,7 +474,8 @@ namespace MacBootCampBattery
             mCtrl.Children.Add(_btnMaintAction);
             spMaint.Children.Add(mCtrl);
 
-            spMaint.Children.Add(new TextBlock { Text = "充至 100% 靜置 1 小時後，自動切回設定上限", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) });
+            _lblMaintDesc = new TextBlock { Text = "充至 100% 靜置 1 小時後，自動切回設定上限", FontSize = 10.5, Foreground = Theme.Brush(Theme.TextMutedHex) };
+            spMaint.Children.Add(_lblMaintDesc);
             cardMaint.Child = spMaint;
             _panelCare.Children.Add(cardMaint);
 
@@ -448,7 +483,8 @@ namespace MacBootCampBattery
             Border cardIcon = CreateInnerCard(new Thickness(13, 10, 13, 10));
             cardIcon.Margin = new Thickness(0, 0, 0, 8);
             StackPanel spIcon = new StackPanel();
-            spIcon.Children.Add(new TextBlock { Text = "右下角系統匣圖示風格", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex), Margin = new Thickness(0, 0, 0, 7) });
+            _lblIconTitle = new TextBlock { Text = "右下角系統匣圖示風格", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Theme.Brush(Theme.TextPrimaryHex), Margin = new Thickness(0, 0, 0, 7) };
+            spIcon.Children.Add(_lblIconTitle);
             UniformGrid styleGrid = new UniformGrid { Columns = 3, Rows = 1 };
             string[] sNames = new string[] { "圓環數字", "大字光條", "電池膠囊" };
             for (int i = 0; i < 3; i++)
@@ -530,12 +566,63 @@ namespace MacBootCampBattery
             _suppressEvents = false;
         }
 
+        public void ApplyLanguage()
+        {
+            _btnLang.Content = L10n.IsEnglish ? "繁" : "EN";
+            _btnLang.ToolTip = L10n.IsEnglish ? "切換為繁體中文" : "Switch to English";
+            _btnRefresh.ToolTip = L10n.T("立即重新讀取 SMC", "Refresh SMC readings");
+            _btnHide.ToolTip = L10n.T("收合至右下角系統匣", "Hide to system tray");
+            _tabBtnOverview.Content = L10n.T("總覽", "Overview");
+            _tabBtnCare.Content = L10n.T("保養與排程", "Care & Settings");
+
+            _lblChargeLimit.Text = L10n.T("充電上限 (BCLM)", "Charge Limit (BCLM)");
+            _btnTopUp.Content = L10n.T("充滿 100%", "Top Up 100%");
+
+            _lblPercentTitle.Text = L10n.T("電池電量", "Battery Level");
+            _lblCurrentTitle.Text = L10n.T("即時電流 (B0AC)", "Current (B0AC)");
+            _lblSourceTitle.Text = L10n.T("供電來源", "Power Source");
+            _lblCareTitle.Text = L10n.T("保養與保護  ›", "Care & Guards  ›");
+            _cardCare.ToolTip = L10n.T("點擊開啟「保養與排程」設定", "Open Care & Settings tab");
+            _lblTempTitle.Text = L10n.T("溫度監測", "Temperatures");
+            _lblCycleTitle.Text = L10n.T("循環 / 預估", "Cycles / ETA");
+
+            _chkSailing.Content = L10n.T("航行模式（上下限區間）", "Sailing Mode (Charge Range)");
+            _chkHeat.Content = L10n.T("高溫保護（電池過熱暫停充電）", "Heat Protection (Pause on Hot)");
+            _lblHeatDesc.Text = L10n.T("電池達門檻即暫停充電，降溫 4°C 後自動恢復", "Pause at threshold, resume after -4°C cooldown");
+
+            _lblMaintTitle.Text = L10n.T("定期電池保養 / 校正", "Periodic Calibration");
+            for (int i = 0; i < Theme.MaintenanceCycles.Length; i++)
+            {
+                int d = Theme.MaintenanceCycles[i];
+                _maintDayButtons[i].Content = d == 0
+                    ? L10n.T("關閉", "Off")
+                    : string.Format(L10n.T("{0} 天", "{0}d"), d);
+            }
+            _lblMaintDesc.Text = L10n.T("充至 100% 靜置 1 小時後，自動切回設定上限", "Charge to 100%, hold 1h, then restore limit");
+
+            _lblIconTitle.Text = L10n.T("右下角系統匣圖示風格", "System Tray Icon Style");
+            string[] zhStyles = new string[] { "圓環數字", "大字光條", "電池膠囊" };
+            string[] enStyles = new string[] { "Ring", "Minimal Bar", "Capsule" };
+            for (int i = 0; i < 3; i++)
+            {
+                _iconStyleButtons[i].Content = L10n.IsEnglish ? enStyles[i] : zhStyles[i];
+            }
+
+            _chkAutoStart.Content = L10n.T("開機自動啟動", "Launch at Startup");
+
+            if (_lastSnapshot != null && _settings != null)
+            {
+                UpdateSnapshot(_lastSnapshot, _settings, _lastDaysSinceMaint);
+            }
+        }
+
         public void UpdateSnapshot(BatterySnapshot snap, AppSettings settings, int? daysSinceMaint)
         {
             _lastSnapshot = snap;
             _settings = settings;
+            _lastDaysSinceMaint = daysSinceMaint;
 
-            _txtUpdated.Text = string.Format("更新於 {0}", DateTime.Now.ToString("HH:mm:ss"));
+            _txtUpdated.Text = string.Format(L10n.T("更新於 {0}", "Updated {0}"), DateTime.Now.ToString("HH:mm:ss"));
             _txtFooterModel.Text = string.Format("{0} · {1} · MIT", snap.MacModel, snap.TransportName);
 
             // Header badge
@@ -561,17 +648,17 @@ namespace MacBootCampBattery
 
             if (snap.IsPaused)
             {
-                _txtLimitBig.Text = "暫停";
+                _txtLimitBig.Text = L10n.T("暫停", "Paused");
                 _txtLimitBig.Foreground = Theme.Brush(Theme.AppleAmberHex);
-                _txtLimitSub.Text = string.Format("BCLM {0}% · 目標上限 {1}%", bclm, settings.TargetLimit);
-                _btnPause.Content = "恢復充電";
+                _txtLimitSub.Text = string.Format(L10n.T("BCLM {0}% · 目標上限 {1}%", "BCLM {0}% · Target {1}%"), bclm, settings.TargetLimit);
+                _btnPause.Content = L10n.T("恢復充電", "Resume");
             }
             else if (snap.IsMaintaining)
             {
                 _txtLimitBig.Text = "100%";
                 _txtLimitBig.Foreground = Theme.Brush(Theme.ApplePurpleHex);
-                _txtLimitSub.Text = string.Format("保養模式（完成後恢復 {0}%）", settings.TargetLimit);
-                _btnPause.Content = "暫停充電";
+                _txtLimitSub.Text = string.Format(L10n.T("保養模式（完成後恢復 {0}%）", "Calibrating (restore {0}% after)"), settings.TargetLimit);
+                _btnPause.Content = L10n.T("暫停充電", "Pause");
             }
             else
             {
@@ -583,9 +670,9 @@ namespace MacBootCampBattery
                     _suppressEvents = false;
                     _txtLimitBig.Text = string.Format("{0}%", settings.TargetLimit);
                 }
-                string sailNote = snap.IsSailingCoast ? string.Format(" · 航行底限 {0}%", settings.SailingLowLimit) : "";
+                string sailNote = snap.IsSailingCoast ? string.Format(L10n.T(" · 航行底限 {0}%", " · Sailing min {0}%"), settings.SailingLowLimit) : "";
                 _txtLimitSub.Text = string.Format("BCLM {0}% · BFCL {1}%{2}", bclm, bfcl, sailNote);
-                _btnPause.Content = "暫停充電";
+                _btnPause.Content = L10n.T("暫停充電", "Pause");
             }
             HighlightButtons(_presetButtons, Theme.PresetLimits, (snap.IsPaused || snap.IsMaintaining) ? -1 : settings.TargetLimit);
 
@@ -593,19 +680,19 @@ namespace MacBootCampBattery
             _btnDischarge.IsEnabled = snap.CanForceDischarge;
             if (!snap.CanForceDischarge)
             {
-                _btnDischarge.Content = "不支援放電";
+                _btnDischarge.Content = L10n.T("不支援放電", "No Disch.");
                 _btnDischarge.Opacity = 0.45;
             }
             else if (snap.IsForceDischarging)
             {
-                _btnDischarge.Content = "停止放電";
+                _btnDischarge.Content = L10n.T("停止放電", "Stop Disch.");
                 _btnDischarge.Opacity = 1.0;
                 _btnDischarge.Background = Theme.Brush(Theme.AppleBlueHex);
                 _btnDischarge.Foreground = Brushes.White;
             }
             else
             {
-                _btnDischarge.Content = "放電至上限";
+                _btnDischarge.Content = L10n.T("放電至上限", "Discharge");
                 _btnDischarge.Opacity = (snap.AcConnected && snap.Percent > settings.TargetLimit) ? 1.0 : 0.65;
                 _btnDischarge.Background = Theme.Brush("#220A84FF");
                 _btnDischarge.Foreground = Theme.Brush("#7AC0FF");
@@ -618,7 +705,7 @@ namespace MacBootCampBattery
             _barPercentFill.Background = bBrush;
             _subPercent.Text = (snap.RemainingMah.HasValue && snap.FullChargeMah.HasValue)
                 ? string.Format("{0:N0} / {1:N0} mAh", snap.RemainingMah.Value, snap.FullChargeMah.Value)
-                : "mAh 讀取中";
+                : L10n.T("mAh 讀取中", "Reading mAh...");
 
             if (snap.CurrentMa.HasValue)
             {
@@ -635,13 +722,15 @@ namespace MacBootCampBattery
                 _subPower.Text = "-- W";
             }
 
-            if (snap.IsForceDischarging)   _valSource.Text = "強制放電中";
-            else if (snap.IsCharging)      _valSource.Text = "AC 充電中";
-            else if (snap.AcConnected && !snap.IsDischarging) _valSource.Text = "AC 直供";
-            else                           _valSource.Text = "電池供電";
-            _subVoltage.Text = snap.VoltageMv.HasValue ? string.Format("電壓 {0:0.00} V", snap.VoltageMv.Value / 1000.0) : "電壓 -- V";
+            if (snap.IsForceDischarging)   _valSource.Text = L10n.T("強制放電中", "Force Disch.");
+            else if (snap.IsCharging)      _valSource.Text = L10n.T("AC 充電中", "AC Charging");
+            else if (snap.AcConnected && !snap.IsDischarging) _valSource.Text = L10n.T("AC 直供", "AC Pass-Through");
+            else                           _valSource.Text = L10n.T("電池供電", "Battery Power");
+            _subVoltage.Text = snap.VoltageMv.HasValue
+                ? string.Format(L10n.T("電壓 {0:0.00} V", "Voltage {0:0.00} V"), snap.VoltageMv.Value / 1000.0)
+                : L10n.T("電壓 -- V", "Voltage -- V");
 
-            // Care Summary Card (replaces MagSafe LED card)
+            // Care Summary Card
             if (snap.IsMaintaining)
             {
                 _valCare.Text = snap.MaintenanceStage;
@@ -649,39 +738,53 @@ namespace MacBootCampBattery
             }
             else if (snap.IsHeatPaused)
             {
-                _valCare.Text = "高溫保護中";
+                _valCare.Text = L10n.T("高溫保護中", "Heat Guard");
                 _valCare.Foreground = Theme.Brush(Theme.AppleRedHex);
             }
             else if (settings.SailingEnabled && settings.TargetLimit < 100)
             {
-                _valCare.Text = string.Format("航行 {0}–{1}%", settings.SailingLowLimit, settings.TargetLimit);
+                _valCare.Text = string.Format(L10n.T("航行 {0}–{1}%", "Sailing {0}–{1}%"), settings.SailingLowLimit, settings.TargetLimit);
                 _valCare.Foreground = Theme.Brush("#7AC0FF");
             }
             else
             {
-                _valCare.Text = "單一上限模式";
+                _valCare.Text = L10n.T("單一上限模式", "Single Limit");
                 _valCare.Foreground = Theme.Brush(Theme.TextPrimaryHex);
             }
-            string heatSub = settings.HeatProtectionEnabled ? string.Format("過熱 {0}°C", settings.HeatPauseTempC) : "過熱關";
-            string maintSub = daysSinceMaint.HasValue ? string.Format("{0} 天前保養", daysSinceMaint.Value) : "點擊設定保養";
+            string heatSub = settings.HeatProtectionEnabled
+                ? string.Format(L10n.T("過熱 {0}°C", "Heat {0}°C"), settings.HeatPauseTempC)
+                : L10n.T("過熱關", "Heat Off");
+            string maintSub = daysSinceMaint.HasValue
+                ? string.Format(L10n.T("{0} 天前保養", "{0}d ago"), daysSinceMaint.Value)
+                : L10n.T("點擊設定保養", "Configure");
             _subCare.Text = string.Format("{0} · {1}", heatSub, maintSub);
 
-            _valTemp.Text = snap.BatteryTempC.HasValue ? string.Format("電池 {0:0.0} °C", snap.BatteryTempC.Value) : "電池 -- °C";
+            _valTemp.Text = snap.BatteryTempC.HasValue
+                ? string.Format(L10n.T("電池 {0:0.0} °C", "Batt {0:0.0} °C"), snap.BatteryTempC.Value)
+                : L10n.T("電池 -- °C", "Batt -- °C");
             _subTemp.Text = snap.CpuTempC.HasValue ? string.Format("CPU {0:0.0} °C", snap.CpuTempC.Value) : "CPU -- °C";
 
-            _valCycle.Text = snap.CycleCount.HasValue ? string.Format("{0} 次循環", snap.CycleCount.Value) : "-- 次循環";
+            _valCycle.Text = snap.CycleCount.HasValue
+                ? string.Format(L10n.T("{0} 次循環", "{0} cycles"), snap.CycleCount.Value)
+                : L10n.T("-- 次循環", "-- cycles");
             if (snap.IsCharging && snap.TimeToFullMin.HasValue && snap.TimeToFullMin.Value > 0 && snap.TimeToFullMin.Value < 1440)
             {
                 int mins = snap.TimeToFullMin.Value;
-                _subTime.Text = mins >= 60 ? string.Format("約 {0}h {1}m 充滿", mins / 60, mins % 60) : string.Format("約 {0} 分充滿", mins);
+                _subTime.Text = mins >= 60
+                    ? string.Format(L10n.T("約 {0}h {1}m 充滿", "~{0}h {1}m full"), mins / 60, mins % 60)
+                    : string.Format(L10n.T("約 {0} 分充滿", "~{0}m full"), mins);
             }
             else if (snap.AcConnected)
             {
-                _subTime.Text = snap.IsForceDischarging ? "強制放電中" : (snap.IsPaused ? "暫停充電中" : (snap.IsMaintaining ? "保養靜置中" : "直供待命"));
+                _subTime.Text = snap.IsForceDischarging
+                    ? L10n.T("強制放電中", "Discharging")
+                    : (snap.IsPaused ? L10n.T("暫停充電中", "Paused")
+                    : (snap.IsMaintaining ? L10n.T("保養靜置中", "Holding 100%")
+                    : L10n.T("直供待命", "AC Standby")));
             }
             else
             {
-                _subTime.Text = "使用電池中";
+                _subTime.Text = L10n.T("使用電池中", "On Battery");
             }
 
             // Care Tab Sync
@@ -695,8 +798,8 @@ namespace MacBootCampBattery
             }
             _sliderSailingLow.IsEnabled = settings.SailingEnabled && settings.TargetLimit > 25;
             _txtSailingDesc.Text = settings.SailingEnabled
-                ? string.Format("充至 {0}% 停，低於 {1}% 才補電（防微充）", settings.TargetLimit, settings.SailingLowLimit)
-                : "已關閉（維持單一上限）";
+                ? string.Format(L10n.T("充至 {0}% 停，低於 {1}% 才補電（防微充）", "Stop at {0}%, recharge below {1}%"), settings.TargetLimit, settings.SailingLowLimit)
+                : L10n.T("已關閉（維持單一上限）", "Off (Single limit)");
 
             _chkHeat.IsChecked = settings.HeatProtectionEnabled;
             HighlightButtons(_heatButtons, Theme.HeatThresholds, settings.HeatProtectionEnabled ? settings.HeatPauseTempC : -1);
@@ -705,15 +808,17 @@ namespace MacBootCampBattery
             if (daysSinceMaint.HasValue)
             {
                 bool due = settings.CalibrationReminderDays > 0 && daysSinceMaint.Value >= settings.CalibrationReminderDays;
-                _txtLastMaint.Text = due ? string.Format("已 {0} 天（建議保養）", daysSinceMaint.Value) : string.Format("上次：{0} 天前", daysSinceMaint.Value);
+                _txtLastMaint.Text = due
+                    ? string.Format(L10n.T("已 {0} 天（建議保養）", "{0}d (Due)"), daysSinceMaint.Value)
+                    : string.Format(L10n.T("上次：{0} 天前", "Last: {0}d ago"), daysSinceMaint.Value);
                 _txtLastMaint.Foreground = due ? Theme.Brush(Theme.AppleAmberHex) : Theme.Brush(Theme.TextMutedHex);
             }
             else
             {
-                _txtLastMaint.Text = "上次：尚未執行";
+                _txtLastMaint.Text = L10n.T("上次：尚未執行", "Last: Never");
                 _txtLastMaint.Foreground = Theme.Brush(Theme.TextMutedHex);
             }
-            _btnMaintAction.Content = snap.IsMaintaining ? "取消保養" : "開始保養";
+            _btnMaintAction.Content = snap.IsMaintaining ? L10n.T("取消保養", "Cancel") : L10n.T("開始保養", "Calibrate");
 
             HighlightIndexButtons(_iconStyleButtons, settings.TrayStyle);
             _suppressEvents = false;
