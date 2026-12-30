@@ -10,7 +10,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Application = System.Windows.Application;
 
-namespace MacBattTray
+namespace MacBootCampBattery
 {
     public static class Program
     {
@@ -31,6 +31,7 @@ namespace MacBattTray
         {
             bool showOnStart = false;
             int initialTab = 0;
+            string exportScreenshotsDir = null;
 
             if (args != null)
             {
@@ -39,6 +40,10 @@ namespace MacBattTray
                     string a = args[i];
                     if (string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase)) showOnStart = true;
                     else if (string.Equals(a, "--tab=care", StringComparison.OrdinalIgnoreCase)) initialTab = 1;
+                    else if (a.StartsWith("--export-screenshots=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        exportScreenshotsDir = a.Substring("--export-screenshots=".Length).Trim('"');
+                    }
                     else if (a.StartsWith("--export-icons=", StringComparison.OrdinalIgnoreCase))
                     {
                         string outPath = a.Substring("--export-icons=".Length).Trim('"');
@@ -51,14 +56,14 @@ namespace MacBattTray
             }
 
             bool createdNew;
-            _mutex = new Mutex(true, "Local\\MacBattTray_SingleInstance_v2", out createdNew);
+            _mutex = new Mutex(true, "Local\\MacBootCampBattery_SingleInstance_v2", out createdNew);
             if (!createdNew) return;
 
             if (!SmcClient.DllExists())
             {
                 System.Windows.MessageBox.Show(
-                    "找不到 inpoutx64.dll，請確認它與 MacBattTray.exe 放在同一個資料夾內。",
-                    "MacBatt 啟動失敗",
+                    "找不到 inpoutx64.dll，請確認它與 MacBootCampBattery.exe 放在同一個資料夾內。",
+                    "MacBootCampBattery 啟動失敗",
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
                 return;
@@ -70,7 +75,7 @@ namespace MacBattTray
                 {
                     DialogResult dr = System.Windows.Forms.MessageBox.Show(
                         "首次執行需要「系統管理員權限」來載入 Apple SMC 通訊驅動 (InpOut)。\n\n按「確定」後於 UAC 視窗選「是」，完成一次後以後即可直接開啟。",
-                        "MacBatt — 需要初始化驅動",
+                        "MacBootCampBattery — 需要初始化驅動",
                         MessageBoxButtons.OKCancel,
                         MessageBoxIcon.Information);
                     if (dr == DialogResult.OK)
@@ -99,7 +104,7 @@ namespace MacBattTray
             {
                 System.Windows.MessageBox.Show(
                     "無法開啟 Apple SMC 介面：\n" + ex.Message,
-                    "MacBatt 錯誤",
+                    "MacBootCampBattery 錯誤",
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
                 return;
@@ -128,18 +133,55 @@ namespace MacBattTray
             _window.MaintenanceDaysChanged += OnMaintDaysChanged;
             _window.TrayStyleChanged += OnTrayStyleChanged;
 
-            SetupNotifyIcon();
-            RefreshNow();
-
-            _pollTimer = new DispatcherTimer();
-            _pollTimer.Interval = TimeSpan.FromSeconds(Theme.PollIntervalSeconds);
-            _pollTimer.Tick += delegate { if (!_isBusy) RefreshNow(); };
-            _pollTimer.Start();
-
-            if (showOnStart)
+            if (!string.IsNullOrEmpty(exportScreenshotsDir))
             {
-                _window.SwitchTab(initialTab);
-                ShowPanel();
+                Directory.CreateDirectory(exportScreenshotsDir);
+                _window.SuppressAutoHide = true;
+                _window.SwitchTab(0);
+                RefreshNow();
+                _window.PositionBottomRight();
+                _window.Show();
+
+                int step = 0;
+                DispatcherTimer exportTimer = new DispatcherTimer();
+                exportTimer.Interval = TimeSpan.FromMilliseconds(350);
+                exportTimer.Tick += delegate
+                {
+                    exportTimer.Stop();
+                    if (step == 0)
+                    {
+                        RefreshNow();
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "screenshot-overview.png"));
+                        _window.SwitchTab(1);
+                        RefreshNow();
+                        step = 1;
+                        exportTimer.Interval = TimeSpan.FromMilliseconds(250);
+                        exportTimer.Start();
+                    }
+                    else
+                    {
+                        RefreshNow();
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "screenshot-care.png"));
+                        Application.Current.Shutdown();
+                    }
+                };
+                exportTimer.Start();
+            }
+            else
+            {
+                SetupNotifyIcon();
+                RefreshNow();
+
+                _pollTimer = new DispatcherTimer();
+                _pollTimer.Interval = TimeSpan.FromSeconds(Theme.PollIntervalSeconds);
+                _pollTimer.Tick += delegate { if (!_isBusy) RefreshNow(); };
+                _pollTimer.Start();
+
+                if (showOnStart)
+                {
+                    _window.SwitchTab(initialTab);
+                    ShowPanel();
+                }
             }
 
             app.Exit += delegate { Cleanup(); };
@@ -181,7 +223,7 @@ namespace MacBattTray
         {
             _notifyIcon = new NotifyIcon();
             _notifyIcon.Visible = true;
-            _notifyIcon.Text = "MacBatt 讀取中...";
+            _notifyIcon.Text = "MacBootCampBattery 讀取中...";
             _currentIcon = TrayIconRenderer.CreateIcon(null, (TrayIconStyle)_battery.Settings.TrayStyle);
             _notifyIcon.Icon = _currentIcon;
 
@@ -230,7 +272,7 @@ namespace MacBattTray
 
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem mExit = new ToolStripMenuItem("結束 MacBatt");
+            ToolStripMenuItem mExit = new ToolStripMenuItem("結束 MacBootCampBattery");
             mExit.Click += delegate { Application.Current.Shutdown(); };
             menu.Items.Add(mExit);
 
@@ -266,6 +308,7 @@ namespace MacBattTray
 
         private static void UpdateTrayVisual(BatterySnapshot snap)
         {
+            if (_notifyIcon == null) return;
             TrayIconStyle style = (TrayIconStyle)_battery.Settings.TrayStyle;
             Icon newIcon = TrayIconRenderer.CreateIcon(snap, style);
             Icon oldIcon = _currentIcon;
@@ -274,7 +317,7 @@ namespace MacBattTray
             if (oldIcon != null) oldIcon.Dispose();
 
             string cur = snap.CurrentMa.HasValue ? string.Format("{0:+0.00;-0.00;0.00}A", snap.CurrentMa.Value / 1000.0) : "--A";
-            string tip = string.Format("MacBatt {0}% | {1} | {2}", snap.Percent, snap.StateLabel, cur);
+            string tip = string.Format("MacBootCampBattery {0}% | {1} | {2}", snap.Percent, snap.StateLabel, cur);
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             _notifyIcon.Text = tip;
 
