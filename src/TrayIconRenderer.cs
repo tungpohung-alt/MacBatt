@@ -5,7 +5,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Runtime.InteropServices;
 
-namespace MacBattTray
+namespace MacBootCampBattery
 {
     /// <summary>
     /// 動態繪製 Windows 右下角系統匣高清晰度 macOS 風格圖示（三種風格可即時切換）：
@@ -162,7 +162,7 @@ namespace MacBattTray
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                g.Clear(Color.FromArgb(255, 16, 17, 20));
+                g.Clear(Color.FromArgb(255, 13, 17, 23));
 
                 string[] names = new string[] { "Style A: 圓環數字 (Ring)", "Style B: 大字光條 (Minimal)", "Style C: 電池膠囊 (Capsule)" };
                 TrayIconStyle[] styles = new TrayIconStyle[] { TrayIconStyle.Ring, TrayIconStyle.MinimalBar, TrayIconStyle.Capsule };
