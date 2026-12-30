@@ -23,7 +23,7 @@ namespace MacBatt
             if (snap == null) return Color.FromArgb(142, 142, 147);
             if (snap.IsForceDischarging) return Color.FromArgb(10, 132, 255);  // Apple Blue
             if (snap.IsMaintaining)      return Color.FromArgb(191, 90, 242);  // Apple Purple
-            if (snap.IsHeatPaused || (snap.Percent <= 15 && !snap.AcConnected))
+            if (snap.IsHeatPaused || (snap.IsPaused && snap.AcConnected) || (snap.Percent <= 15 && !snap.AcConnected))
                 return Color.FromArgb(255, 69, 58);                            // Apple Red
             if (snap.IsCharging)         return Color.FromArgb(255, 159, 10);  // Apple Amber
             if (snap.AcConnected)        return Color.FromArgb(48, 209, 88);   // Apple Green
