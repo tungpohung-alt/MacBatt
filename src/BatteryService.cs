@@ -4,7 +4,7 @@ using System.Management;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-namespace MacBootCampBattery
+namespace MacBatt
 {
     public sealed class AppSettings
     {
@@ -25,6 +25,9 @@ namespace MacBootCampBattery
 
         // 系統匣圖示樣式：0=Ring, 1=MinimalBar, 2=Capsule
         public int TrayStyle = 0;
+
+        // 介面語言："auto" | "zh" | "en"
+        public string Language = "auto";
     }
 
     public sealed class BatterySnapshot
@@ -70,18 +73,18 @@ namespace MacBootCampBattery
         {
             get
             {
-                if (IsForceDischarging) return string.Format("放電至 {0}%", DischargeTarget);
-                if (IsMaintaining)      return string.IsNullOrEmpty(MaintenanceStage) ? "保養中" : MaintenanceStage;
-                if (IsHeatPaused)       return "高溫暫停";
-                if (IsPaused && AcConnected) return "已暫停充電";
-                if (IsCharging)         return "充電中";
+                if (IsForceDischarging) return string.Format(L10n.T("放電至 {0}%", "Discharge {0}%"), DischargeTarget);
+                if (IsMaintaining)      return string.IsNullOrEmpty(MaintenanceStage) ? L10n.T("保養中", "Calibrating") : MaintenanceStage;
+                if (IsHeatPaused)       return L10n.T("高溫暫停", "Heat Guard");
+                if (IsPaused && AcConnected) return L10n.T("已暫停充電", "Paused");
+                if (IsCharging)         return L10n.T("充電中", "Charging");
                 if (AcConnected && !IsDischarging)
                 {
-                    if (IsSailingCoast) return "航行待命";
-                    if (BclmLimit.HasValue && Percent >= (BclmLimit.Value - 2)) return "已達上限 · 直供";
-                    return "AC 直供";
+                    if (IsSailingCoast) return L10n.T("航行待命", "Sailing");
+                    if (BclmLimit.HasValue && Percent >= (BclmLimit.Value - 2)) return L10n.T("已達上限 · 直供", "At Limit · AC");
+                    return L10n.T("AC 直供", "AC Direct");
                 }
-                return "電池供電";
+                return L10n.T("電池供電", "On Battery");
             }
         }
     }
@@ -94,7 +97,7 @@ namespace MacBootCampBattery
     public sealed class BatteryService : IDisposable
     {
         private const string RunRegPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-        private const string RunValueName = "MacBootCampBattery";
+        private const string RunValueName = "MacBatt";
 
         private readonly SmcClient _smc;
         private readonly string _settingsPath;
@@ -113,7 +116,7 @@ namespace MacBootCampBattery
         public BatteryService(SmcClient smc)
         {
             _smc = smc;
-            string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MacBootCampBattery");
+            string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MacBatt");
             Directory.CreateDirectory(dataDir);
             _settingsPath = Path.Combine(dataDir, "settings.json");
             _settings = LoadSettings();
@@ -140,7 +143,7 @@ namespace MacBootCampBattery
         public string MacModel { get { return _macModel; } }
         public AppSettings Settings { get { return _settings; } }
         public bool CanForceDischarge { get { return _dischargeKey != null; } }
-        public string DischargeKeyName { get { return _dischargeKey ?? "不支援"; } }
+        public string DischargeKeyName { get { return _dischargeKey ?? L10n.T("不支援", "N/A"); } }
         public bool IsForceDischarging { get { return _isForceDischarging; } }
         public bool IsMaintaining { get { return _isMaintaining; } }
 
@@ -159,6 +162,7 @@ namespace MacBootCampBattery
                         if (s.SailingLowLimit >= s.TargetLimit) s.SailingLowLimit = Math.Max(20, s.TargetLimit - 10);
                         if (s.HeatPauseTempC < 35 || s.HeatPauseTempC > 50) s.HeatPauseTempC = 40;
                         if (s.TrayStyle < 0 || s.TrayStyle > 2) s.TrayStyle = 0;
+                        if (string.IsNullOrEmpty(s.Language)) s.Language = "auto";
                         return s;
                     }
                 }
@@ -292,7 +296,7 @@ namespace MacBootCampBattery
             _isHeatPaused = false;
             _isMaintaining = true;
             _soakStartUtc = DateTime.MinValue;
-            _maintenanceStage = "保養充電中";
+            _maintenanceStage = L10n.T("保養充電中", "Calibrating");
             SaveSettings();
             ApplyHardwareLimit(100, 95);
         }
@@ -342,6 +346,13 @@ namespace MacBootCampBattery
         {
             _settings.TrayStyle = (int)style;
             SaveSettings();
+        }
+
+        public void UpdateLanguage(string lang)
+        {
+            _settings.Language = lang;
+            SaveSettings();
+            L10n.SetLanguage(lang);
         }
 
         public int? DaysSinceLastCalibration()
@@ -464,7 +475,7 @@ namespace MacBootCampBattery
                     }
                     double elapsedMin = (DateTime.UtcNow - _soakStartUtc).TotalMinutes;
                     int remainMin = Math.Max(0, 60 - (int)Math.Floor(elapsedMin));
-                    _maintenanceStage = string.Format("靜置 {0} 分", remainMin);
+                    _maintenanceStage = string.Format(L10n.T("靜置 {0} 分", "Hold {0}m"), remainMin);
                     snap.MaintenanceStage = _maintenanceStage;
                     if (elapsedMin >= 60.0)
                     {
@@ -476,7 +487,7 @@ namespace MacBootCampBattery
                 }
                 else
                 {
-                    _maintenanceStage = "保養充電中";
+                    _maintenanceStage = L10n.T("保養充電中", "Calibrating");
                     snap.MaintenanceStage = _maintenanceStage;
                 }
                 return snap;
