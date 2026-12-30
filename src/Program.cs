@@ -10,7 +10,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Application = System.Windows.Application;
 
-namespace MacBootCampBattery
+namespace MacBatt
 {
     public static class Program
     {
@@ -21,17 +21,25 @@ namespace MacBootCampBattery
         private static DispatcherTimer _pollTimer;
         private static Icon _currentIcon;
         private static BatterySnapshot _latestSnap;
+        private static ToolStripMenuItem _menuOpen;
+        private static ToolStripMenuItem _menuCare;
         private static ToolStripMenuItem _menuPause;
         private static ToolStripMenuItem _menuDischarge;
         private static ToolStripMenuItem _menuAutoStart;
+        private static ToolStripMenuItem _menuLang;
+        private static ToolStripMenuItem _menuExit;
+        private static ToolStripMenuItem[] _menuLimits;
         private static bool _isBusy = false;
 
         [STAThread]
         public static void Main(string[] args)
         {
+            L10n.SetLanguage("auto");
+
             bool showOnStart = false;
             int initialTab = 0;
             string exportScreenshotsDir = null;
+            string cliLang = null;
 
             if (args != null)
             {
@@ -40,6 +48,11 @@ namespace MacBootCampBattery
                     string a = args[i];
                     if (string.Equals(a, "--show", StringComparison.OrdinalIgnoreCase)) showOnStart = true;
                     else if (string.Equals(a, "--tab=care", StringComparison.OrdinalIgnoreCase)) initialTab = 1;
+                    else if (a.StartsWith("--lang=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cliLang = a.Substring("--lang=".Length).Trim();
+                        L10n.SetLanguage(cliLang);
+                    }
                     else if (a.StartsWith("--export-screenshots=", StringComparison.OrdinalIgnoreCase))
                     {
                         exportScreenshotsDir = a.Substring("--export-screenshots=".Length).Trim('"');
@@ -56,14 +69,16 @@ namespace MacBootCampBattery
             }
 
             bool createdNew;
-            _mutex = new Mutex(true, "Local\\MacBootCampBattery_SingleInstance_v2", out createdNew);
+            _mutex = new Mutex(true, "Local\\MacBatt_SingleInstance_v2", out createdNew);
             if (!createdNew) return;
 
             if (!SmcClient.DllExists())
             {
                 System.Windows.MessageBox.Show(
-                    "找不到 inpoutx64.dll，請確認它與 MacBootCampBattery.exe 放在同一個資料夾內。",
-                    "MacBootCampBattery 啟動失敗",
+                    L10n.T(
+                        "找不到 inpoutx64.dll，請確認它與 MacBatt.exe 放在同一個資料夾內。",
+                        "inpoutx64.dll not found. Please place it in the same folder as MacBatt.exe."),
+                    L10n.T("MacBatt 啟動失敗", "MacBatt Error"),
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
                 return;
@@ -74,8 +89,10 @@ namespace MacBootCampBattery
                 if (!IsRunningElevated())
                 {
                     DialogResult dr = System.Windows.Forms.MessageBox.Show(
-                        "首次執行需要「系統管理員權限」來載入 Apple SMC 通訊驅動 (InpOut)。\n\n按「確定」後於 UAC 視窗選「是」，完成一次後以後即可直接開啟。",
-                        "MacBootCampBattery — 需要初始化驅動",
+                        L10n.T(
+                            "首次執行需要「系統管理員權限」來載入 Apple SMC 通訊驅動 (InpOut)。\n\n按「確定」後於 UAC 視窗選「是」，完成一次後以後即可直接開啟。",
+                            "First launch requires Administrator permission once to load the Apple SMC driver (InpOut).\n\nClick OK and select Yes in UAC. Subsequent launches will work normally."),
+                        L10n.T("MacBatt — 需要初始化驅動", "MacBatt — Driver Setup"),
                         MessageBoxButtons.OKCancel,
                         MessageBoxIcon.Information);
                     if (dr == DialogResult.OK)
@@ -103,14 +120,18 @@ namespace MacBootCampBattery
             catch (Exception ex)
             {
                 System.Windows.MessageBox.Show(
-                    "無法開啟 Apple SMC 介面：\n" + ex.Message,
-                    "MacBootCampBattery 錯誤",
+                    L10n.T("無法開啟 Apple SMC 介面：\n", "Failed to open Apple SMC interface:\n") + ex.Message,
+                    L10n.T("MacBatt 錯誤", "MacBatt Error"),
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
                 return;
             }
 
             _battery = new BatteryService(smc);
+            if (string.IsNullOrEmpty(cliLang))
+            {
+                L10n.SetLanguage(_battery.Settings.Language);
+            }
 
             // 安全性防呆：進入睡眠或程序結束時，若正在強制放電，無條件恢復 AC 供電
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -132,11 +153,15 @@ namespace MacBootCampBattery
             _window.HeatProtectionChanged += OnHeatChanged;
             _window.MaintenanceDaysChanged += OnMaintDaysChanged;
             _window.TrayStyleChanged += OnTrayStyleChanged;
+            _window.LanguageToggleRequested += OnLanguageToggle;
+            _window.ApplyLanguage();
 
             if (!string.IsNullOrEmpty(exportScreenshotsDir))
             {
                 Directory.CreateDirectory(exportScreenshotsDir);
                 _window.SuppressAutoHide = true;
+                L10n.SetLanguage("zh");
+                _window.ApplyLanguage();
                 _window.SwitchTab(0);
                 RefreshNow();
                 _window.PositionBottomRight();
@@ -151,17 +176,39 @@ namespace MacBootCampBattery
                     if (step == 0)
                     {
                         RefreshNow();
-                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "screenshot-overview.png"));
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "macbatt-overview-zh.png"));
                         _window.SwitchTab(1);
                         RefreshNow();
                         step = 1;
+                        exportTimer.Interval = TimeSpan.FromMilliseconds(220);
+                        exportTimer.Start();
+                    }
+                    else if (step == 1)
+                    {
+                        RefreshNow();
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "macbatt-care-zh.png"));
+                        L10n.SetLanguage("en");
+                        _window.ApplyLanguage();
+                        _window.SwitchTab(0);
+                        RefreshNow();
+                        step = 2;
                         exportTimer.Interval = TimeSpan.FromMilliseconds(250);
+                        exportTimer.Start();
+                    }
+                    else if (step == 2)
+                    {
+                        RefreshNow();
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "macbatt-overview-en.png"));
+                        _window.SwitchTab(1);
+                        RefreshNow();
+                        step = 3;
+                        exportTimer.Interval = TimeSpan.FromMilliseconds(220);
                         exportTimer.Start();
                     }
                     else
                     {
                         RefreshNow();
-                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "screenshot-care.png"));
+                        _window.SaveScreenshot(Path.Combine(exportScreenshotsDir, "macbatt-care-en.png"));
                         Application.Current.Shutdown();
                     }
                 };
@@ -223,7 +270,7 @@ namespace MacBootCampBattery
         {
             _notifyIcon = new NotifyIcon();
             _notifyIcon.Visible = true;
-            _notifyIcon.Text = "MacBootCampBattery 讀取中...";
+            _notifyIcon.Text = "MacBatt...";
             _currentIcon = TrayIconRenderer.CreateIcon(null, (TrayIconStyle)_battery.Settings.TrayStyle);
             _notifyIcon.Icon = _currentIcon;
 
@@ -233,50 +280,75 @@ namespace MacBootCampBattery
             };
 
             ContextMenuStrip menu = new ContextMenuStrip();
-            ToolStripMenuItem mOpen = new ToolStripMenuItem("開啟控制面板");
-            mOpen.Font = new Font(mOpen.Font, System.Drawing.FontStyle.Bold);
-            mOpen.Click += delegate { _window.SwitchTab(0); ShowPanel(); };
-            menu.Items.Add(mOpen);
+            _menuOpen = new ToolStripMenuItem("");
+            _menuOpen.Font = new Font(_menuOpen.Font, System.Drawing.FontStyle.Bold);
+            _menuOpen.Click += delegate { _window.SwitchTab(0); ShowPanel(); };
+            menu.Items.Add(_menuOpen);
 
-            ToolStripMenuItem mCare = new ToolStripMenuItem("保養與圖示設定");
-            mCare.Click += delegate { _window.SwitchTab(1); ShowPanel(); };
-            menu.Items.Add(mCare);
+            _menuCare = new ToolStripMenuItem("");
+            _menuCare.Click += delegate { _window.SwitchTab(1); ShowPanel(); };
+            menu.Items.Add(_menuCare);
 
             menu.Items.Add(new ToolStripSeparator());
 
+            _menuLimits = new ToolStripMenuItem[Theme.PresetLimits.Length];
             for (int i = 0; i < Theme.PresetLimits.Length; i++)
             {
                 int val = Theme.PresetLimits[i];
-                string text = val >= 100 ? "充滿至 100%（無限制）" : string.Format("充電上限 {0}%", val);
-                ToolStripMenuItem mi = new ToolStripMenuItem(text);
+                ToolStripMenuItem mi = new ToolStripMenuItem("");
                 mi.Click += delegate { OnLimitSelected(val); };
+                _menuLimits[i] = mi;
                 menu.Items.Add(mi);
             }
 
             menu.Items.Add(new ToolStripSeparator());
 
-            _menuPause = new ToolStripMenuItem("暫停充電");
+            _menuPause = new ToolStripMenuItem("");
             _menuPause.Click += delegate { OnPauseToggle(); };
             menu.Items.Add(_menuPause);
 
-            _menuDischarge = new ToolStripMenuItem("強制放電至上限");
+            _menuDischarge = new ToolStripMenuItem("");
             _menuDischarge.Enabled = _battery.CanForceDischarge;
             _menuDischarge.Click += delegate { OnDischargeToggle(); };
             menu.Items.Add(_menuDischarge);
 
-            _menuAutoStart = new ToolStripMenuItem("開機自動啟動");
+            _menuAutoStart = new ToolStripMenuItem("");
             _menuAutoStart.CheckOnClick = true;
             _menuAutoStart.Checked = BatteryService.IsAutoStartEnabled();
             _menuAutoStart.Click += delegate { OnAutoStartToggled(_menuAutoStart.Checked); };
             menu.Items.Add(_menuAutoStart);
 
+            _menuLang = new ToolStripMenuItem("");
+            _menuLang.Click += delegate { OnLanguageToggle(); };
+            menu.Items.Add(_menuLang);
+
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem mExit = new ToolStripMenuItem("結束 MacBootCampBattery");
-            mExit.Click += delegate { Application.Current.Shutdown(); };
-            menu.Items.Add(mExit);
+            _menuExit = new ToolStripMenuItem("");
+            _menuExit.Click += delegate { Application.Current.Shutdown(); };
+            menu.Items.Add(_menuExit);
 
             _notifyIcon.ContextMenuStrip = menu;
+            UpdateMenuLanguage();
+        }
+
+        private static void UpdateMenuLanguage()
+        {
+            if (_menuOpen != null) _menuOpen.Text = L10n.T("開啟控制面板", "Open Panel");
+            if (_menuCare != null) _menuCare.Text = L10n.T("保養與圖示設定", "Care & Icon Settings");
+            if (_menuLimits != null)
+            {
+                for (int i = 0; i < Theme.PresetLimits.Length; i++)
+                {
+                    int val = Theme.PresetLimits[i];
+                    _menuLimits[i].Text = val >= 100
+                        ? L10n.T("充滿至 100%（無限制）", "Charge to 100% (No Limit)")
+                        : string.Format(L10n.T("充電上限 {0}%", "Charge Limit {0}%"), val);
+                }
+            }
+            if (_menuAutoStart != null) _menuAutoStart.Text = L10n.T("開機自動啟動", "Launch at Startup");
+            if (_menuLang != null) _menuLang.Text = L10n.T("Switch to English", "切換為繁體中文");
+            if (_menuExit != null) _menuExit.Text = L10n.T("結束 MacBatt", "Quit MacBatt");
         }
 
         private static void TogglePanel()
@@ -317,12 +389,12 @@ namespace MacBootCampBattery
             if (oldIcon != null) oldIcon.Dispose();
 
             string cur = snap.CurrentMa.HasValue ? string.Format("{0:+0.00;-0.00;0.00}A", snap.CurrentMa.Value / 1000.0) : "--A";
-            string tip = string.Format("MacBootCampBattery {0}% | {1} | {2}", snap.Percent, snap.StateLabel, cur);
+            string tip = string.Format("MacBatt {0}% | {1} | {2}", snap.Percent, snap.StateLabel, cur);
             if (tip.Length > 63) tip = tip.Substring(0, 63);
             _notifyIcon.Text = tip;
 
-            if (_menuPause != null) _menuPause.Text = snap.IsPaused ? "恢復充電" : "暫停充電";
-            if (_menuDischarge != null) _menuDischarge.Text = snap.IsForceDischarging ? "停止放電（恢復 AC）" : "強制放電至上限";
+            if (_menuPause != null) _menuPause.Text = snap.IsPaused ? L10n.T("恢復充電", "Resume Charging") : L10n.T("暫停充電", "Pause Charging");
+            if (_menuDischarge != null) _menuDischarge.Text = snap.IsForceDischarging ? L10n.T("停止放電（恢復 AC）", "Stop Discharge (AC)") : L10n.T("強制放電至上限", "Discharge to Limit");
         }
 
         private static void RunAsyncAction(Action work)
@@ -397,6 +469,15 @@ namespace MacBootCampBattery
         private static void OnTrayStyleChanged(TrayIconStyle style)
         {
             _battery.UpdateTrayStyle(style);
+            RefreshNow();
+        }
+
+        private static void OnLanguageToggle()
+        {
+            string next = L10n.IsEnglish ? "zh" : "en";
+            _battery.UpdateLanguage(next);
+            if (_window != null) _window.ApplyLanguage();
+            UpdateMenuLanguage();
             RefreshNow();
         }
 
