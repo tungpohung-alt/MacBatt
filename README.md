@@ -1,4 +1,4 @@
-# MacBattTray — Boot Camp Windows 電池充電上限與保養工具
+# MacBootCampBattery — Boot Camp Windows 電池充電上限與保養工具
 
 **[繁體中文](README.md) ｜ [English](README_EN.md) ｜ [詳細手冊 (MANUAL.md)](MANUAL.md)**
 
@@ -48,8 +48,8 @@
 
 ## 🚀 安裝與使用
 
-1. 下載 Releases 中的 **`MacBattTray-v2.0-Portable.zip`** 並解壓縮到任意固定資料夾（確認 `MacBattTray.exe` 與 `inpoutx64.dll` 在同一層）。
-2. 雙擊 **`MacBattTray.exe`**：
+1. 下載 Releases 中的 **`MacBootCampBattery-v2.0-Portable.zip`** 並解壓縮到任意固定資料夾（確認 `MacBootCampBattery.exe` 與 `inpoutx64.dll` 在同一層）。
+2. 雙擊 **`MacBootCampBattery.exe`**：
    - **首次執行**會提示需要一次「系統管理員權限」（UAC 選「是」），用來載入 InpOut 核心驅動。
    - 初始化完成後，之後直接雙擊即可運作，常駐於 Windows 右下角系統匣。
 3. 左鍵點系統匣圖示展開／收合面板；右鍵點圖示叫出快速選單。
@@ -58,7 +58,7 @@
 
 ## 🛠 自行編譯（免裝 Visual Studio）
 
-雙擊專案根目錄的 **`build.bat`**，即會使用 Windows 內建的 `.NET Framework 4.8` 編譯器（`csc.exe`）產出 `dist\MacBattTray\MacBattTray.exe`。
+雙擊專案根目錄的 **`build.bat`**，即會使用 Windows 內建的 `.NET Framework 4.8` 編譯器（`csc.exe`）產出 `dist\MacBootCampBattery\MacBootCampBattery.exe`。
 
 > **注意**：內建 `csc.exe` 使用 **C# 5.0** 語法（請勿使用 `$""` 字串插值、`?.`、`=>` 屬性簡寫、`nameof()` 或 `using var`）。
 
@@ -75,7 +75,7 @@
 | 充電上限、航行模式、高溫保護、放電、保養邏輯 | `src/BatteryService.cs` | 所有安全防呆與 `BFCL` 計算公式 |
 | 3 種系統匣電池圖示樣式 | `src/TrayIconRenderer.cs` | `Ring`、`MinimalBar`、`Capsule` GDI+ 繪製 |
 | 雙分頁介面排版與監測卡片 | `src/MainWindow.cs` | WPF 深色玻璃面板（`總覽`｜`保養與排程`） |
-| 系統匣右鍵選單、睡眠防呆與啟動參數 | `src/Program.cs` | 單一執行個體、`--show`、`--tab=care`、`--export-icons` |
+| 系統匣右鍵選單、睡眠防呆與啟動參數 | `src/Program.cs` | 單一執行個體、`--show`、`--tab=care`、`--export-icons`、`--export-screenshots` |
 
 ---
 
