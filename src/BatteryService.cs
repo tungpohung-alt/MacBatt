@@ -100,6 +100,7 @@ namespace MacBatt
         private const string RunRegPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string RunValueName = "MacBatt";
 
+        private readonly object _stateLock = new object();
         private readonly SmcClient _smc;
         private readonly string _settingsPath;
         private readonly string _macModel;
@@ -244,69 +245,103 @@ namespace MacBatt
 
         public void SetChargeLimit(int percent)
         {
-            if (percent < 20) percent = 20;
-            if (percent > 100) percent = 100;
-
-            if (_isForceDischarging) RestoreAcPower();
-            _isMaintaining = false;
-            _soakStartUtc = DateTime.MinValue;
-            _maintenanceStage = "";
-            _isSailingCoast = false;
-            _settings.IsSailingCoast = false;
-            _isHeatPaused = false;
-            _settings.IsPaused = false;
-            _settings.TargetLimit = percent;
-            if (_settings.SailingLowLimit >= percent)
+            lock (_stateLock)
             {
-                _settings.SailingLowLimit = Math.Max(20, percent - 10);
-            }
-            SaveSettings();
+                if (percent < 20) percent = 20;
+                if (percent > 100) percent = 100;
 
-            ApplyHardwareLimit(percent, CalculateBfcl(percent));
+                if (_isForceDischarging) RestoreAcPowerInternal();
+                _isMaintaining = false;
+                _soakStartUtc = DateTime.MinValue;
+                _maintenanceStage = "";
+                _isSailingCoast = false;
+                _settings.IsSailingCoast = false;
+                _isHeatPaused = false;
+                _settings.IsPaused = false;
+                _settings.TargetLimit = percent;
+                if (_settings.SailingLowLimit >= percent)
+                {
+                    _settings.SailingLowLimit = Math.Max(20, percent - 10);
+                }
+                SaveSettings();
+
+                ApplyHardwareLimit(percent, CalculateBfcl(percent));
+            }
         }
 
         public void PauseCharging()
         {
-            if (_isForceDischarging) RestoreAcPower();
-            _isMaintaining = false;
-            _isSailingCoast = false;
-            _settings.IsSailingCoast = false;
-            _isHeatPaused = false;
-            _settings.IsPaused = true;
-            SaveSettings();
-            ApplyHardwareLimit(10, 8);
+            lock (_stateLock)
+            {
+                if (_isForceDischarging) RestoreAcPowerInternal();
+                _isMaintaining = false;
+                _isSailingCoast = false;
+                _settings.IsSailingCoast = false;
+                _isHeatPaused = false;
+                _settings.IsPaused = true;
+                SaveSettings();
+                ApplyHardwareLimit(10, 8);
+            }
         }
 
         public void ResumeCharging()
         {
-            SetChargeLimit(_settings.TargetLimit);
+            lock (_stateLock)
+            {
+                if (_isForceDischarging) RestoreAcPowerInternal();
+                _isMaintaining = false;
+                _soakStartUtc = DateTime.MinValue;
+                _maintenanceStage = "";
+                _isHeatPaused = false;
+                _settings.IsPaused = false;
+
+                BatterySnapshot cur = ReadSnapshotRaw();
+                if (_settings.SailingEnabled && _settings.TargetLimit < 100 && cur.Percent > _settings.SailingLowLimit)
+                {
+                    EnterSailingCoast();
+                }
+                else
+                {
+                    ExitSailingCoast();
+                }
+            }
         }
 
         // ---- 安全強制放電 (CH0I / ACEN) ----
         public bool StartDischargeTo(int targetPercent)
         {
-            if (_dischargeKey == null) return false;
-            if (targetPercent < 20) targetPercent = 20;
-            if (targetPercent > 95) targetPercent = 95;
-
-            BatterySnapshot snap = ReadSnapshotRaw();
-            if (!snap.AcConnected || snap.Percent <= targetPercent || snap.Percent <= 20) return false;
-            if (snap.BatteryTempC.HasValue && snap.BatteryTempC.Value >= 45.0) return false;
-
-            _isMaintaining = false;
-            _dischargeTarget = targetPercent;
-
-            // CH0I: 1=切斷充電進入放電, 0=正常; ACEN: 0=關閉AC進入放電, 1=開啟AC
-            byte inhibitVal = (_dischargeKey == "CH0I") ? (byte)1 : (byte)0;
-            bool ok = _smc.WriteUInt8Verified(_dischargeKey, inhibitVal);
-            if (ok)
+            lock (_stateLock)
             {
-                _isForceDischarging = true;
+                if (_dischargeKey == null) return false;
+                if (targetPercent < 20) targetPercent = 20;
+                if (targetPercent > 95) targetPercent = 95;
+
+                BatterySnapshot snap = ReadSnapshotRaw();
+                if (!snap.AcConnected || snap.Percent <= targetPercent || snap.Percent <= 20) return false;
+                if (snap.BatteryTempC.HasValue && snap.BatteryTempC.Value >= 45.0) return false;
+
+                _isMaintaining = false;
+                _soakStartUtc = DateTime.MinValue;
+                _maintenanceStage = "";
+                _dischargeTarget = targetPercent;
+
+                // CH0I: 1=切斷充電進入放電, 0=正常; ACEN: 0=關閉AC進入放電, 1=開啟AC
+                byte inhibitVal = (_dischargeKey == "CH0I") ? (byte)1 : (byte)0;
+                bool ok = _smc.WriteUInt8Verified(_dischargeKey, inhibitVal);
+                if (ok)
+                {
+                    _isForceDischarging = true;
+                    _settings.IsPaused = false;
+                    _isHeatPaused = false;
+                    _isSailingCoast = false;
+                    _settings.IsSailingCoast = false;
+                    SaveSettings();
+                }
+                return ok;
             }
-            return ok;
         }
 
-        public void RestoreAcPower()
+        private void RestoreAcPowerInternal()
         {
             if (_dischargeKey != null)
             {
@@ -316,90 +351,145 @@ namespace MacBatt
             _isForceDischarging = false;
         }
 
+        public void RestoreAcPower()
+        {
+            lock (_stateLock)
+            {
+                RestoreAcPowerInternal();
+            }
+        }
+
         // ---- 定期電池保養 / 校正（充至 100% 靜置 60 分鐘後自動恢復目標上限） ----
         public void StartMaintenance()
         {
-            if (_isForceDischarging) RestoreAcPower();
-            _settings.IsPaused = false;
-            _isSailingCoast = false;
-            _settings.IsSailingCoast = false;
-            _isHeatPaused = false;
-            _isMaintaining = true;
-            _soakStartUtc = DateTime.MinValue;
-            _maintenanceStage = L10n.T("保養充電中", "Calibrating");
-            SaveSettings();
-            ApplyHardwareLimit(100, 95);
+            lock (_stateLock)
+            {
+                if (_isForceDischarging) RestoreAcPowerInternal();
+                _settings.IsPaused = false;
+                _isSailingCoast = false;
+                _settings.IsSailingCoast = false;
+                _isHeatPaused = false;
+                _isMaintaining = true;
+                _soakStartUtc = DateTime.MinValue;
+                _maintenanceStage = L10n.T("保養充電中", "Calibrating");
+                SaveSettings();
+                ApplyHardwareLimit(100, 95);
+            }
         }
 
         public void StopMaintenance()
         {
-            _isMaintaining = false;
-            _soakStartUtc = DateTime.MinValue;
-            _maintenanceStage = "";
-            ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+            lock (_stateLock)
+            {
+                _isMaintaining = false;
+                _soakStartUtc = DateTime.MinValue;
+                _maintenanceStage = "";
+                BatterySnapshot cur = ReadSnapshotRaw();
+                if (_settings.SailingEnabled && _settings.TargetLimit < 100 && cur.Percent > _settings.SailingLowLimit)
+                {
+                    EnterSailingCoast();
+                }
+                else
+                {
+                    ExitSailingCoast();
+                }
+            }
         }
 
         // ---- 設定更新 ----
         public void UpdateSailing(bool enabled, int lowLimit)
         {
-            _settings.SailingEnabled = enabled;
-            if (lowLimit < 20) lowLimit = 20;
-            if (lowLimit >= _settings.TargetLimit) lowLimit = Math.Max(20, _settings.TargetLimit - 5);
-            _settings.SailingLowLimit = lowLimit;
-
-            if (!enabled)
+            lock (_stateLock)
             {
-                if (_isSailingCoast) ExitSailingCoast();
-                else SaveSettings();
-                return;
-            }
+                _settings.SailingEnabled = enabled;
+                if (lowLimit < 20) lowLimit = 20;
+                if (lowLimit >= _settings.TargetLimit) lowLimit = Math.Max(20, _settings.TargetLimit - 5);
+                _settings.SailingLowLimit = lowLimit;
 
-            if (_settings.TargetLimit < 100 && !_settings.IsPaused && !_isMaintaining && !_isForceDischarging && !_isHeatPaused)
-            {
-                BatterySnapshot cur = ReadSnapshotRaw();
-                if (cur.Percent > _settings.SailingLowLimit)
+                if (!enabled)
                 {
-                    EnterSailingCoast();
+                    if (!_settings.IsPaused && !_isMaintaining && !_isForceDischarging && !_isHeatPaused)
+                    {
+                        ExitSailingCoast();
+                    }
+                    else
+                    {
+                        _isSailingCoast = false;
+                        _settings.IsSailingCoast = false;
+                        SaveSettings();
+                    }
                     return;
                 }
-                else if (_isSailingCoast && cur.Percent <= _settings.SailingLowLimit)
+
+                if (_settings.TargetLimit < 100 && !_settings.IsPaused && !_isMaintaining && !_isForceDischarging && !_isHeatPaused)
                 {
-                    ExitSailingCoast();
-                    return;
+                    BatterySnapshot cur = ReadSnapshotRaw();
+                    if (cur.Percent > _settings.SailingLowLimit)
+                    {
+                        EnterSailingCoast();
+                        return;
+                    }
+                    else if (_isSailingCoast && cur.Percent <= _settings.SailingLowLimit)
+                    {
+                        ExitSailingCoast();
+                        return;
+                    }
                 }
+                SaveSettings();
             }
-            SaveSettings();
         }
 
         public void UpdateHeatProtection(bool enabled, int tempC)
         {
-            _settings.HeatProtectionEnabled = enabled;
-            _settings.HeatPauseTempC = tempC;
-            if (!enabled && _isHeatPaused)
+            lock (_stateLock)
             {
-                _isHeatPaused = false;
-                ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                _settings.HeatProtectionEnabled = enabled;
+                if (tempC < 35) tempC = 35;
+                if (tempC > 50) tempC = 50;
+                _settings.HeatPauseTempC = tempC;
+                if (!enabled && _isHeatPaused)
+                {
+                    _isHeatPaused = false;
+                    BatterySnapshot cur = ReadSnapshotRaw();
+                    if (_settings.SailingEnabled && _settings.TargetLimit < 100 && cur.Percent > _settings.SailingLowLimit)
+                    {
+                        EnterSailingCoast();
+                    }
+                    else
+                    {
+                        ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                    }
+                }
+                SaveSettings();
             }
-            SaveSettings();
         }
 
         public void UpdateMaintenanceDays(int days)
         {
-            _settings.CalibrationReminderDays = days;
-            SaveSettings();
+            lock (_stateLock)
+            {
+                _settings.CalibrationReminderDays = days;
+                SaveSettings();
+            }
         }
 
         public void UpdateTrayStyle(TrayIconStyle style)
         {
-            _settings.TrayStyle = (int)style;
-            SaveSettings();
+            lock (_stateLock)
+            {
+                _settings.TrayStyle = (int)style;
+                SaveSettings();
+            }
         }
 
         public void UpdateLanguage(string lang)
         {
-            _settings.Language = lang;
-            SaveSettings();
-            L10n.SetLanguage(lang);
+            lock (_stateLock)
+            {
+                _settings.Language = lang;
+                SaveSettings();
+                L10n.SetLanguage(lang);
+            }
         }
 
         public int? DaysSinceLastCalibration()
@@ -470,16 +560,24 @@ namespace MacBatt
             }
             catch { }
 
-            // B0AC 即時性高於 WMI
-            if (snap.CurrentMa.HasValue && snap.CurrentMa.Value > 50)
+            // B0AC 即時性高於 WMI（避免 WMI Charging 狀態延遲好幾秒，導致 0.00A 時仍誤顯示「充電中」）
+            if (snap.CurrentMa.HasValue)
             {
-                snap.IsCharging = true;
-                snap.IsDischarging = false;
-            }
-            else if (snap.CurrentMa.HasValue && snap.CurrentMa.Value < -50)
-            {
-                snap.IsCharging = false;
-                snap.IsDischarging = true;
+                if (snap.CurrentMa.Value > 50)
+                {
+                    snap.IsCharging = true;
+                    snap.IsDischarging = false;
+                }
+                else if (snap.CurrentMa.Value < -50)
+                {
+                    snap.IsCharging = false;
+                    snap.IsDischarging = true;
+                }
+                else
+                {
+                    snap.IsCharging = false;
+                    snap.IsDischarging = false;
+                }
             }
 
             snap.IsPaused = _settings.IsPaused;
@@ -493,118 +591,151 @@ namespace MacBatt
 
         public BatterySnapshot GetSnapshotAndRunAutomation()
         {
-            BatterySnapshot snap = ReadSnapshotRaw();
-            bool isFirstPoll = !_lastAcConnected.HasValue;
-            bool justPluggedIn = _lastAcConnected.HasValue && !_lastAcConnected.Value && snap.AcConnected;
-            _lastAcConnected = snap.AcConnected;
-
-            // 1. 安全強制放電監控（達目標 / <=20% / 電池過熱 >=45°C / 拔掉電源 -> 立即復原 AC）
-            if (_isForceDischarging)
+            lock (_stateLock)
             {
-                bool shouldStop = !snap.AcConnected ||
-                                  snap.Percent <= _dischargeTarget ||
-                                  snap.Percent <= 20 ||
-                                  (snap.BatteryTempC.HasValue && snap.BatteryTempC.Value >= 45.0);
-                if (shouldStop)
+                BatterySnapshot snap = ReadSnapshotRaw();
+                bool isFirstPoll = !_lastAcConnected.HasValue;
+                bool justPluggedIn = _lastAcConnected.HasValue && !_lastAcConnected.Value && snap.AcConnected;
+                _lastAcConnected = snap.AcConnected;
+
+                // 1. 安全強制放電監控（達目標 / <=20% / 電池過熱 >=45°C / 拔掉電源 -> 立即復原 AC）
+                if (_isForceDischarging)
                 {
-                    RestoreAcPower();
-                    if (_settings.SailingEnabled && _settings.TargetLimit < 100 && snap.Percent > _settings.SailingLowLimit)
+                    bool shouldStop = !snap.AcConnected ||
+                                      snap.Percent <= _dischargeTarget ||
+                                      snap.Percent <= 20 ||
+                                      (snap.BatteryTempC.HasValue && snap.BatteryTempC.Value >= 45.0);
+                    if (shouldStop)
+                    {
+                        RestoreAcPowerInternal();
+                        if (_settings.SailingEnabled && _settings.TargetLimit < 100 && snap.Percent > _settings.SailingLowLimit)
+                        {
+                            EnterSailingCoast();
+                            snap.IsSailingCoast = true;
+                            snap.BclmLimit = _settings.SailingLowLimit;
+                            snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
+                        }
+                        else
+                        {
+                            ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                        }
+                        snap.IsForceDischarging = false;
+                    }
+                    return snap;
+                }
+
+                // 2. 定期保養模式（充至 100% 靜置 60 分鐘後自動恢復目標上限）
+                if (_isMaintaining)
+                {
+                    if (snap.Percent >= 99)
+                    {
+                        if (_soakStartUtc == DateTime.MinValue)
+                        {
+                            _soakStartUtc = DateTime.UtcNow;
+                        }
+                        double elapsedMin = (DateTime.UtcNow - _soakStartUtc).TotalMinutes;
+                        int remainMin = Math.Max(0, 60 - (int)Math.Floor(elapsedMin));
+                        _maintenanceStage = string.Format(L10n.T("靜置 {0} 分", "Hold {0}m"), remainMin);
+                        snap.MaintenanceStage = _maintenanceStage;
+                        if (elapsedMin >= 60.0)
+                        {
+                            _settings.LastCalibrationDate = DateTime.Today.ToString("yyyy-MM-dd");
+                            SaveSettings();
+                            _isMaintaining = false;
+                            _soakStartUtc = DateTime.MinValue;
+                            _maintenanceStage = "";
+                            if (_settings.SailingEnabled && _settings.TargetLimit < 100 && snap.Percent > _settings.SailingLowLimit)
+                            {
+                                EnterSailingCoast();
+                                snap.IsSailingCoast = true;
+                                snap.BclmLimit = _settings.SailingLowLimit;
+                                snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
+                            }
+                            else
+                            {
+                                ExitSailingCoast();
+                            }
+                            snap.IsMaintaining = false;
+                        }
+                    }
+                    else
+                    {
+                        _maintenanceStage = L10n.T("保養充電中", "Calibrating");
+                        snap.MaintenanceStage = _maintenanceStage;
+                    }
+                    return snap;
+                }
+
+                // 若使用者手動暫停，不介入自動調整
+                if (_settings.IsPaused) return snap;
+
+                // 3. 高溫保護（達門檻自動暫停充電，降溫 4°C 後自動恢復）
+                if (_settings.HeatProtectionEnabled && snap.BatteryTempC.HasValue)
+                {
+                    double temp = snap.BatteryTempC.Value;
+                    if (!_isHeatPaused && snap.IsCharging && temp >= _settings.HeatPauseTempC)
+                    {
+                        _isHeatPaused = true;
+                        ApplyHardwareLimit(10, 8);
+                        snap.IsHeatPaused = true;
+                        snap.BclmLimit = 10;
+                        snap.BfclLimit = 8;
+                        return snap;
+                    }
+                    if (_isHeatPaused && temp <= (_settings.HeatPauseTempC - 4.0))
+                    {
+                        _isHeatPaused = false;
+                        if (_settings.SailingEnabled && _settings.TargetLimit < 100 && snap.Percent > _settings.SailingLowLimit)
+                        {
+                            EnterSailingCoast();
+                            snap.IsSailingCoast = true;
+                            snap.BclmLimit = _settings.SailingLowLimit;
+                            snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
+                        }
+                        else
+                        {
+                            ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                            snap.BclmLimit = _settings.TargetLimit;
+                            snap.BfclLimit = CalculateBfcl(_settings.TargetLimit);
+                        }
+                        snap.IsHeatPaused = false;
+                    }
+                    if (_isHeatPaused) return snap;
+                }
+
+                // 4. 航行模式（上下限區間：在 (SailingLowLimit, TargetLimit] 區間內插電或達上限皆鎖定待命，直到 <= SailingLowLimit 才補電）
+                if (_settings.SailingEnabled && _settings.TargetLimit < 100 && _settings.SailingLowLimit < _settings.TargetLimit)
+                {
+                    bool reachedUpper = snap.AcConnected &&
+                        (snap.Percent >= _settings.TargetLimit ||
+                         (snap.Percent >= (_settings.TargetLimit - 2) && !snap.IsCharging && !snap.IsDischarging &&
+                          (!snap.CurrentMa.HasValue || Math.Abs(snap.CurrentMa.Value) <= 50)));
+                    bool enteredBandOnPlugOrBoot = (isFirstPoll || justPluggedIn) && snap.Percent > _settings.SailingLowLimit;
+
+                    if (!_isSailingCoast && (reachedUpper || enteredBandOnPlugOrBoot))
                     {
                         EnterSailingCoast();
                         snap.IsSailingCoast = true;
                         snap.BclmLimit = _settings.SailingLowLimit;
                         snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
                     }
-                    else
+                    else if (_isSailingCoast && snap.Percent <= _settings.SailingLowLimit)
                     {
-                        ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
+                        ExitSailingCoast();
+                        snap.IsSailingCoast = false;
+                        snap.BclmLimit = _settings.TargetLimit;
+                        snap.BfclLimit = CalculateBfcl(_settings.TargetLimit);
                     }
-                    snap.IsForceDischarging = false;
+                    else if (_isSailingCoast && snap.BclmLimit.HasValue && snap.BclmLimit.Value != _settings.SailingLowLimit)
+                    {
+                        ApplyHardwareLimit(_settings.SailingLowLimit, CalculateBfcl(_settings.SailingLowLimit));
+                        snap.BclmLimit = _settings.SailingLowLimit;
+                        snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
+                    }
                 }
+
                 return snap;
             }
-
-            // 2. 定期保養模式（充至 100% 靜置 60 分鐘後自動恢復目標上限）
-            if (_isMaintaining)
-            {
-                if (snap.Percent >= 99)
-                {
-                    if (_soakStartUtc == DateTime.MinValue)
-                    {
-                        _soakStartUtc = DateTime.UtcNow;
-                    }
-                    double elapsedMin = (DateTime.UtcNow - _soakStartUtc).TotalMinutes;
-                    int remainMin = Math.Max(0, 60 - (int)Math.Floor(elapsedMin));
-                    _maintenanceStage = string.Format(L10n.T("靜置 {0} 分", "Hold {0}m"), remainMin);
-                    snap.MaintenanceStage = _maintenanceStage;
-                    if (elapsedMin >= 60.0)
-                    {
-                        _settings.LastCalibrationDate = DateTime.Today.ToString("yyyy-MM-dd");
-                        SaveSettings();
-                        StopMaintenance();
-                        snap.IsMaintaining = false;
-                    }
-                }
-                else
-                {
-                    _maintenanceStage = L10n.T("保養充電中", "Calibrating");
-                    snap.MaintenanceStage = _maintenanceStage;
-                }
-                return snap;
-            }
-
-            // 若使用者手動暫停，不介入自動調整
-            if (_settings.IsPaused) return snap;
-
-            // 3. 高溫保護（達門檻自動暫停充電，降溫 4°C 後自動恢復）
-            if (_settings.HeatProtectionEnabled && snap.BatteryTempC.HasValue)
-            {
-                double temp = snap.BatteryTempC.Value;
-                if (!_isHeatPaused && snap.IsCharging && temp >= _settings.HeatPauseTempC)
-                {
-                    _isHeatPaused = true;
-                    ApplyHardwareLimit(10, 8);
-                    snap.IsHeatPaused = true;
-                    return snap;
-                }
-                if (_isHeatPaused && temp <= (_settings.HeatPauseTempC - 4.0))
-                {
-                    _isHeatPaused = false;
-                    ApplyHardwareLimit(_settings.TargetLimit, CalculateBfcl(_settings.TargetLimit));
-                    snap.IsHeatPaused = false;
-                }
-                if (_isHeatPaused) return snap;
-            }
-
-            // 4. 航行模式（上下限區間：在 (SailingLowLimit, TargetLimit] 區間內插電或達上限皆鎖定待命，直到 <= SailingLowLimit 才補電）
-            if (_settings.SailingEnabled && _settings.TargetLimit < 100 && _settings.SailingLowLimit < _settings.TargetLimit)
-            {
-                bool reachedUpper = snap.AcConnected &&
-                    (snap.Percent >= _settings.TargetLimit ||
-                     (snap.Percent >= (_settings.TargetLimit - 2) && !snap.IsCharging && !snap.IsDischarging));
-                bool enteredBandOnPlugOrBoot = (isFirstPoll || justPluggedIn) && snap.Percent > _settings.SailingLowLimit;
-
-                if (!_isSailingCoast && (reachedUpper || enteredBandOnPlugOrBoot))
-                {
-                    EnterSailingCoast();
-                    snap.IsSailingCoast = true;
-                    snap.BclmLimit = _settings.SailingLowLimit;
-                    snap.BfclLimit = CalculateBfcl(_settings.SailingLowLimit);
-                }
-                else if (_isSailingCoast && snap.Percent <= _settings.SailingLowLimit)
-                {
-                    ExitSailingCoast();
-                    snap.IsSailingCoast = false;
-                    snap.BclmLimit = _settings.TargetLimit;
-                    snap.BfclLimit = CalculateBfcl(_settings.TargetLimit);
-                }
-                else if (_isSailingCoast && snap.BclmLimit.HasValue && snap.BclmLimit.Value != _settings.SailingLowLimit)
-                {
-                    ApplyHardwareLimit(_settings.SailingLowLimit, CalculateBfcl(_settings.SailingLowLimit));
-                }
-            }
-
-            return snap;
         }
 
         // ---- 開機自動啟動 (HKCU\...\Run) ----
@@ -641,11 +772,14 @@ namespace MacBatt
 
         public void Dispose()
         {
-            if (_isForceDischarging)
+            lock (_stateLock)
             {
-                RestoreAcPower();
+                if (_isForceDischarging)
+                {
+                    RestoreAcPowerInternal();
+                }
+                if (_smc != null) _smc.Dispose();
             }
-            if (_smc != null) _smc.Dispose();
         }
     }
 }
