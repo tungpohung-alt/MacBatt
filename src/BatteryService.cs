@@ -4,7 +4,7 @@ using System.Management;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-namespace MacBattTray
+namespace MacBootCampBattery
 {
     public sealed class AppSettings
     {
@@ -94,7 +94,7 @@ namespace MacBattTray
     public sealed class BatteryService : IDisposable
     {
         private const string RunRegPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-        private const string RunValueName = "MacBattTray";
+        private const string RunValueName = "MacBootCampBattery";
 
         private readonly SmcClient _smc;
         private readonly string _settingsPath;
@@ -113,7 +113,7 @@ namespace MacBattTray
         public BatteryService(SmcClient smc)
         {
             _smc = smc;
-            string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MacBattTray");
+            string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MacBootCampBattery");
             Directory.CreateDirectory(dataDir);
             _settingsPath = Path.Combine(dataDir, "settings.json");
             _settings = LoadSettings();
